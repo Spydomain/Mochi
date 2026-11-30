@@ -1,0 +1,64 @@
+--- a/server.py
++++ b/server.py
+@@ -326,12 +326,15 @@
+     # covers /Discover and /Ask as much as /Upload.
+     timeout = float(os.environ.get("AIRDROP_STALL_TIMEOUT", "30"))
+ 
+-    def _set_response(self, content_length):
++    def _set_response(self, content_length, close=False):
+         """
+         Setting the default values for a successful response
+         """
+         self.send_response(200)
+         self.send_header("Content-Length", content_length)
++        if close:
++            self.close_connection = True
++            self.send_header("Connection", "close")
+         self.end_headers()
+ 
+     def do_HEAD(self):
+@@ -551,7 +554,10 @@
+             # decision. Only this peer and identical manifest may reuse it,
+             # once, within the original expiration window.
+             keep_permission = bool(files)
+-            self._set_response(len(ask_resp_binary))
++            # End the consent exchange explicitly; an upload may open a fresh
++            # connection using its existing, single-use permission. Do not
++            # leave a completed Ask parked until an idle socket timeout.
++            self._set_response(len(ask_resp_binary), close=True)
+             self.wfile.write(ask_resp_binary)
+             for url in urls:
+                 open_url(url)
+@@ -569,14 +575,20 @@
+     UPLOAD_CONTENT_TYPES = ("application/x-cpio", "application/x-dvzip")
+ 
+     def handle_upload(self):
+-        from .mochi_receive import HTTPChunkedReader, ReceiveWorkspace, finish_http_upload
+-
+         # Consume atomically before opening a workspace, reading the body, or
+         # sending 100 Continue. A denied, missing, expired or replayed Ask is
+         # never permission to write, even if the archive would be valid.
+-        if not self.server.mochi_upload_permissions.consume(self.client_address):
++        permissions = self.server.mochi_upload_permissions
++        if not permissions.start_upload(self.client_address):
+             self._reject_request(403)
+             return
++        try:
++            self._receive_upload()
++        finally:
++            permissions.finish_upload()
++
++    def _receive_upload(self):
++        from .mochi_receive import HTTPChunkedReader, ReceiveWorkspace, finish_http_upload
+ 
+         content_type = self.headers.get("content-type", "").lower()
+         if content_type not in self.UPLOAD_CONTENT_TYPES:
+@@ -617,6 +629,8 @@
+                     # phone loses the final HTTP zero chunk over AWDL.
+                     if storage.observe(buf):
+                         logger.info("Verified archive trailer received")
++                        logger.debug("Upload ending: remaining chunk bytes=%s, trailing archive bytes=%s",
++                                     reader.remaining, len(storage.detector.tail))
+                         if not finish_http_upload(reader, raw, storage, self.connection):
+                             logger.warning("Verified archive received without a complete HTTP upload ending")
+                         break

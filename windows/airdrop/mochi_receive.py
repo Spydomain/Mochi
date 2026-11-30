@@ -1,11 +1,13 @@
 """Private, bounded-memory AirDrop workspaces and verified-file publishing."""
 import errno
 import filecmp
+import hashlib
 import io
 import json
 import mmap
 import os
 from pathlib import Path, PurePosixPath
+import plistlib
 import shutil
 import struct
 import tempfile
@@ -36,14 +38,34 @@ class UploadPermissions:
         self.clock = clock
         self.lock = threading.Lock()
         self.entries = {}
+        self.upload_active = False
 
     @staticmethod
     def peer(address):
         return (address[0], address[3] if len(address) > 3 else 0)
 
-    def begin(self, address):
+    @staticmethod
+    def fingerprint(request):
+        transfer = request.get('TransferID')
+        files = request.get('Files')
+        if not isinstance(transfer, str) or not 1 <= len(transfer) <= 128 or not files:
+            return None
+        # Bind retries to the full manifest and conversion choices, not just a
+        # claimed ID. No sender names, file names or identities are logged.
+        manifest = {key: request[key] for key in
+                    ('TransferID', 'Files', 'Items', 'ConvertMediaFormats') if key in request}
+        try:
+            return hashlib.sha256(plistlib.dumps(manifest, fmt=plistlib.FMT_BINARY)).digest()
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def begin(self, address, fingerprint=None):
         peer = self.peer(address)
         with self.lock:
+            # There is one receive-progress slot in the island. A new Ask
+            # must not run its hook and replace that slot during an upload.
+            if self.upload_active:
+                return None
             now = self.clock()
             self.entries = {p: entry for p, entry in self.entries.items() if entry[2] > now}
             # The shell hook rejects overlapping prompts with flock. Preserve
@@ -51,11 +73,19 @@ class UploadPermissions:
             # explicit decision the user is still making for that request.
             if peer in self.entries and not self.entries[peer][1]:
                 return None
+            if (fingerprint is not None and peer in self.entries
+                    and self.entries[peer][3] == fingerprint):
+                return self.entries[peer][0]
             if peer not in self.entries and len(self.entries) >= self.MAX_PEERS:
                 return None
             ticket = object()
-            self.entries[peer] = (ticket, False, now + self.TTL)
+            self.entries[peer] = (ticket, False, now + self.TTL, fingerprint)
             return ticket
+
+    def accepted(self, address, ticket):
+        with self.lock:
+            entry = self.entries.get(self.peer(address))
+            return bool(entry and entry[0] is ticket and entry[1] and entry[2] > self.clock())
 
     def accept(self, address, ticket):
         peer = self.peer(address)
@@ -64,7 +94,9 @@ class UploadPermissions:
             now = self.clock()
             if entry is None or entry[0] is not ticket or entry[2] <= now:
                 return False
-            self.entries[peer] = (ticket, True, now + self.TTL)
+            # A retry may reuse consent but may never keep extending its life.
+            if not entry[1]:
+                self.entries[peer] = (ticket, True, now + self.TTL, entry[3])
             return True
 
     def cancel(self, address, ticket):
@@ -74,6 +106,13 @@ class UploadPermissions:
             if entry is not None and entry[0] is ticket:
                 del self.entries[peer]
 
+    def revoke_accepted(self, address):
+        with self.lock:
+            peer = self.peer(address)
+            entry = self.entries.get(peer)
+            if entry and entry[1]:
+                del self.entries[peer]
+
     def consume(self, address):
         with self.lock:
             entry = self.entries.get(self.peer(address))
@@ -81,6 +120,20 @@ class UploadPermissions:
                 return False
             del self.entries[self.peer(address)]
             return True
+
+    def start_upload(self, address):
+        with self.lock:
+            peer = self.peer(address)
+            entry = self.entries.get(peer)
+            if self.upload_active or entry is None or not entry[1] or entry[2] <= self.clock():
+                return False
+            del self.entries[peer]
+            self.upload_active = True
+            return True
+
+    def finish_upload(self):
+        with self.lock:
+            self.upload_active = False
 
 
 def read_control_body(rfile, headers, limit=CONTROL_BODY_LIMIT):

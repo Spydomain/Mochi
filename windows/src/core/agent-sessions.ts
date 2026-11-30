@@ -12,6 +12,10 @@ export class AgentSessions {
 
   clear() { this.agents.clear(); }
 
+  isActive(agent: string, id: string): boolean {
+    return this.agents.get(agent)?.get(id)?.active === true;
+  }
+
   remaining(agent: string): SessionActivity | undefined {
     return [...(this.agents.get(agent)?.values() ?? [])].reverse().find(session => session.active);
   }

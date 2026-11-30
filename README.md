@@ -130,6 +130,38 @@ opencode service status
 
 On non-Niri desktops, check `~/.config/autostart/mochi.desktop` instead of the Mochi service. Settings live at `~/.config/mochi/settings.json`, local logs at `~/.local/share/mochi/mochi.log`, and installed binaries under `~/.local/share/mochi/bin/`.
 
+### App is running but the island is invisible
+
+On Linux, WebKit's renderer can fail independently of the app, so an active
+service does not prove that the island is drawing. Mochi logs renderer exits and
+reloads a crashed page or a renderer unresponsive for 30 seconds, with at most
+three reloads per ten minutes. Normal idle retraction does not trigger recovery.
+Reloading resets the page's transient UI state, but preserves preferences and
+does not restart an independent AirDrop receiver.
+
+If this follows a GPU reset (`journalctl -b -k`), use software rendering for
+Mochi. For the Niri service, run `systemctl --user edit mochi-app.service` and add:
+
+```ini
+[Service]
+Environment=LIBGL_ALWAYS_SOFTWARE=1
+```
+
+Then run `systemctl --user daemon-reload` and
+`systemctl --user restart mochi-app.service`. For other desktops, launch with
+`LIBGL_ALWAYS_SOFTWARE=1 ~/.local/share/mochi/bin/mochi` after closing
+the existing instance. This uses CPU-backed WebKit compositing without changing
+the desktop compositor's GPU use; persistent driver faults or exhausted system memory still need
+attention. Finish any outgoing file selection or transfer before restarting.
+
+On hybrid NVIDIA/Mesa systems, `LIBGL_ALWAYS_SOFTWARE` only affects Mesa.
+If WebKit still selects NVIDIA, also set `__GLX_VENDOR_LIBRARY_NAME=mesa` and
+`__EGL_VENDOR_LIBRARY_FILENAMES` to your distro's Mesa EGL vendor JSON (commonly
+`/usr/share/glvnd/egl_vendor.d/50_mesa.json`; verify that it exists first).
+Leave WebKit compositing and its default renderer enabled: forcing
+`WEBKIT_DISABLE_COMPOSITING_MODE=1` or `WEBKIT_DISABLE_DMABUF_RENDERER=1` can
+leave transparent holes in the capsule during closing animations.
+
 ## Weather and location
 
 Weather is optional. **Find city** saves the city you choose. **Locate me** requests a fresh device fix on every app start and daily while Mochi runs; if location services are late after login, it retries after 2 minutes and then 10 minutes later. Mochi accepts only fixes reported within 5 km. A coarse GeoClue/IP-level result is not presented as your exact city: your last saved city remains in use until a better fix arrives. If your device cannot provide one, use Find city.

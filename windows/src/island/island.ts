@@ -122,6 +122,9 @@ export class Island {
 
   private running = false;
   private lastFrame = 0;
+  private frameFailed = false;
+  private frameRetryTimer: number | null = null;
+  private lastFrameErrorAt = -Infinity;
   private dirty = true;
   private canvasPx = 0;
 
@@ -171,6 +174,8 @@ export class Island {
       dizzyFromDesktop: () => this.handleDizzy(),
     });
     this.build();
+    (window as Window & { __mochiRenderHealthy?: () => boolean }).__mochiRenderHealthy =
+      () => this.renderHealthy();
     this.wireFsm();
     this.wireInput();
     this.installBatteryMood();
@@ -804,7 +809,9 @@ export class Island {
     this.islandEl.style.width = `${w}px`;
     this.islandEl.style.height = `${hh}px`;
     this.islandEl.style.borderRadius = `0 0 ${r}px ${r}px`;
-    this.islandEl.style.transform = `translateX(-50%)`;
+    // Keep the black capsule and its canvas children in one composited layer.
+    // WebKitGTK otherwise drops the background after the close fade finishes.
+    this.islandEl.style.transform = `translate3d(-50%, 0, 0)`;
     // These follow the island as it resizes, so they belong here rather than in
     // the state-driven DOM sync.
     this.miniGrid.style.left = `${w - 40 - 14.5}px`;
@@ -1170,7 +1177,38 @@ export class Island {
     requestAnimationFrame(this.frame);
   }
 
-  private frame = (nowMs: number) => {
+  /** A live JS process is not enough: a lost RAF or a drawing error can strand it. */
+  renderHealthy(now = performance.now()): boolean {
+    if (State.mode === "hidden" && !this.frameFailed) return true;
+    return !this.frameFailed && (!this.running || now - this.lastFrame < 5_000);
+  }
+
+  private frame = (nowMs: number) => this.runFrame(nowMs);
+
+  private runFrame(nowMs: number) {
+    try {
+      this.drawFrame(nowMs);
+      this.frameFailed = false;
+    } catch (err) {
+      // Canvas allocation/draw failures must not leave running=true forever.
+      this.running = false;
+      this.frameFailed = true;
+      this.dirty = true;
+      const now = performance.now();
+      if (now - this.lastFrameErrorAt >= 10_000) {
+        this.lastFrameErrorAt = now;
+        void Bridge.log(`island frame failed: ${String(err).slice(0, 1000)}`);
+      }
+      if (this.frameRetryTimer == null) {
+        this.frameRetryTimer = window.setTimeout(() => {
+          this.frameRetryTimer = null;
+          if (State.mode !== "hidden" || !this.collapsed) this.ensureRunning();
+        }, 1_000);
+      }
+    }
+  }
+
+  private drawFrame(nowMs: number) {
     const dt = Math.min(0.05, (nowMs - this.lastFrame) / 1000);
     this.lastFrame = nowMs;
 
@@ -1242,7 +1280,7 @@ export class Island {
       this.running = false;
       Sound.idle();
     }
-  };
+  }
 
   private updateBotTargets() {
     const p = botPosition(State.mode, State.view, this.height.value, State.uploadProgress);

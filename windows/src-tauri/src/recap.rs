@@ -41,8 +41,6 @@ const MAX_REQUESTS: usize = 64;
 const MAX_NAME_CHARS: usize = 64;
 /// A recap.json larger than this was not written by us: set it aside.
 const MAX_FILE_BYTES: u64 = 16 << 20;
-/// A 1080 × 1920 PNG is ~1 MB; anything far larger is not our image.
-const MAX_PNG_BYTES: usize = 24 << 20;
 
 /// Same limits as DiffEngine.swift: beyond them, lines are counted, not diffed.
 const DIFF_MAX_BYTES: usize = 200 * 1024;
@@ -171,8 +169,6 @@ pub struct Recap {
     drafts: HashMap<String, Draft>,
     /// Permission request ID → agent, until the island answers it.
     requests: HashMap<String, String>,
-    /// The last image saved, so "Show in folder" never takes a path from the page.
-    last_saved: Option<PathBuf>,
 }
 
 impl Recap {
@@ -184,7 +180,6 @@ impl Recap {
             history,
             drafts: HashMap::new(),
             requests: HashMap::new(),
-            last_saved: None,
         };
         recap.prune(now);
         recap
@@ -582,93 +577,6 @@ fn is_week_key(week: &str) -> bool {
         && week.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
 }
 
-// ── Saving the shared image ───────────────────────────────────────────────────
-
-/// Standard base64, with or without a `data:…;base64,` prefix.
-fn decode_base64(data: &str) -> Option<Vec<u8>> {
-    let body = match data.split_once(',') {
-        Some((head, rest)) if head.starts_with("data:") => rest,
-        _ => data,
-    };
-    let mut out = Vec::with_capacity(body.len() / 4 * 3);
-    let mut acc = 0u32;
-    let mut bits = 0u32;
-    let mut padding = false;
-    for b in body.bytes() {
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => {
-                padding = true;
-                continue;
-            }
-            b'\r' | b'\n' => continue,
-            _ => return None,
-        };
-        if padding {
-            return None;
-        }
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
-}
-
-const PNG_SIGNATURE: &[u8] = &[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
-
-/// Writes `bytes` as `<stem>.png` in `dir`, or `<stem> (2).png`… when that name
-/// is taken. An existing file is never replaced.
-fn write_unique(dir: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    for n in 1..1000 {
-        let name = if n == 1 { format!("{stem}.png") } else { format!("{stem} ({n}).png") };
-        let path = dir.join(name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                let written = file.write_all(bytes).and_then(|()| file.sync_all());
-                drop(file);
-                if let Err(err) = written {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(err);
-                }
-                return Ok(path);
-            }
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(std::io::Error::new(ErrorKind::AlreadyExists, "too many recap images with this name"))
-}
-
-/// The PNG the page rendered, checked and written to the first pictures folder
-/// that exists.
-fn save_png(dirs: &[PathBuf], data: &str, week: &str) -> Result<PathBuf, String> {
-    if data.len() > MAX_PNG_BYTES / 3 * 4 + 64 {
-        return Err(crate::i18n::t("The image is too large."));
-    }
-    let bytes = decode_base64(data).ok_or_else(|| crate::i18n::t("The image could not be read."))?;
-    if !bytes.starts_with(PNG_SIGNATURE) {
-        return Err(crate::i18n::t("The image could not be read."));
-    }
-    let dir = dirs
-        .iter()
-        .find(|d| d.is_dir())
-        .ok_or_else(|| crate::i18n::t("No Pictures or Downloads folder to save into."))?;
-    let stem = if is_week_key(week) {
-        format!("Mochi weekly recap {week}")
-    } else {
-        "Mochi weekly recap".to_string()
-    };
-    write_unique(dir, &stem, &bytes)
-        .map_err(|err| crate::i18n::tf("Could not save the image: {error}", &[("error", &err.to_string())]))
-}
 
 // ── Tauri glue ────────────────────────────────────────────────────────────────
 
@@ -747,23 +655,6 @@ pub fn recap_clear(store: State<Store>) {
     store.lock().clear();
 }
 
-/// `data` is the canvas's PNG as a data URL. Returns where it was written.
-#[tauri::command]
-pub fn recap_save_png(store: State<Store>, data: String, week: String) -> Result<String, String> {
-    let path = save_png(&platform::picture_dirs(), &data, &week)?;
-    let shown = path.to_string_lossy().to_string();
-    store.lock().last_saved = Some(path);
-    Ok(shown)
-}
-
-/// Opens the folder of the image saved last — never a path from the page.
-#[tauri::command]
-pub fn recap_reveal_saved(store: State<Store>) {
-    let dir = store.lock().last_saved.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
-    if let Some(dir) = dir {
-        platform::reveal_folder(&dir.to_string_lossy());
-    }
-}
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
@@ -1020,30 +911,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn base64_round_trips_and_rejects_junk() {
-        assert_eq!(decode_base64("data:image/png;base64,aGVsbG8=").unwrap(), b"hello");
-        assert_eq!(decode_base64("aGk=").unwrap(), b"hi");
-        assert_eq!(decode_base64("YWJj").unwrap(), b"abc");
-        assert!(decode_base64("a$b").is_none());
-        assert!(decode_base64("aGk=aGk=").is_none());
-    }
-
-    #[test]
-    fn a_saved_image_never_replaces_an_existing_file() {
-        let dir = scratch("png");
-        let missing = dir.join("missing");
-        let png = "data:image/png;base64,iVBORw0KGgo=";
-        let first = save_png(&[missing.clone(), dir.clone()], png, "2026-10-05").unwrap();
-        let second = save_png(&[dir.clone()], png, "2026-10-05").unwrap();
-        assert_eq!(first, dir.join("Mochi weekly recap 2026-10-05.png"));
-        assert_eq!(second, dir.join("Mochi weekly recap 2026-10-05 (2).png"));
-        // The week is a date or nothing: no path tricks through it.
-        let third = save_png(&[dir.clone()], png, "../../x").unwrap();
-        assert_eq!(third, dir.join("Mochi weekly recap.png"));
-        // Not a PNG: refused.
-        assert!(save_png(&[dir.clone()], "data:image/png;base64,aGVsbG8=", "").is_err());
-        assert!(save_png(&[missing], png, "").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

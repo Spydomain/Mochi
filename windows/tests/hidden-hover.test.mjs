@@ -19,6 +19,7 @@ afterEach(() => {
   State.view = previousView;
   State.airdropTransfer = null;
   State.paused = false;
+  State.agentSessions.clear();
   mock.timers.reset();
 });
 
@@ -63,6 +64,27 @@ test("compositor enter after an idle wake cancels a stale leave countdown", () =
   assert.equal(island.wasInIsland, true);
   mock.timers.tick(1_000);
   assert.equal(island.fsm.state, "home");
+});
+
+test("a running Codex turn preserves normal auto-hide without stopping session tracking", () => {
+  const island = Object.create(Island.prototype);
+  island.fsm = new IslandStateMachine();
+  State.mode = "hidden";
+  State.view = "overview";
+  State.paused = false;
+  State.airdropTransfer = null;
+  State.agentSessions.observe("agent_codex", "live-codex", "UserPromptSubmit", "/project");
+  island.syncAirDropTransfer();
+  assert.equal(island.fsm.state, "hidden", "background activity must not continuously reopen the capsule");
+  island.revealSilently();
+  assert.equal(island.fsm.state, "petit");
+  mock.timers.tick(1_999);
+  assert.equal(island.fsm.state, "petit");
+  mock.timers.tick(1);
+  assert.equal(island.fsm.state, "hidden", "the original two-second auto-hide still applies");
+  assert.equal(State.agentSessions.isActive("agent_codex", "live-codex"), true);
+  island.syncAirDropTransfer();
+  assert.equal(island.fsm.state, "hidden", "tracking a running turn must not override auto-hide");
 });
 
 test("compositor leave reaches AirDrop without requiring another mousemove", () => {
@@ -150,6 +172,22 @@ test("native input keeps the wake area reachable before the opening animation gr
   State.mode = "compact";
   island.islandRect = () => ({ x: 216, y: 0, w: 288, h: 32 });
   assert.deepEqual(island.inputRect(), island.islandRect());
+});
+
+test("closing keeps the capsule background and canvas children in one composited layer", () => {
+  const island = Object.create(Island.prototype);
+  island.width = { value: 288 };
+  island.height = { value: 32 };
+  island.radius = { value: 14 };
+  for (const key of ["islandEl", "miniGrid", "greetingCanvas"]) island[key] = { style: {} };
+  island.uploadCanvas = { el: { style: {} } };
+  island.pushedRect = { x: 0, y: 0, w: 0, h: 0 };
+  island.inputRect = () => island.pushedRect;
+
+  island.applyGeometry();
+  assert.equal(island.islandEl.style.transform, "translate3d(-50%, 0, 0)");
+  assert.equal(island.islandEl.style.width, "288px");
+  assert.equal(island.islandEl.style.height, "32px");
 });
 
 test("a quick wake and leave before the native watch's first tick still closes", () => {

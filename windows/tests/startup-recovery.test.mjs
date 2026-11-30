@@ -13,7 +13,7 @@ const hook = (event, id, extra = {}) => emit("hook", {
 });
 
 beforeEach(() => {
-  mock.timers.enable({ apis: ["setTimeout"] });
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   State.tasks = [];
   State.agentSessions.clear();
   State.settings = { ...DEFAULT_SETTINGS };
@@ -24,14 +24,16 @@ beforeEach(() => {
   State.pendingApproval = null;
   State.loadIntegrationTasks();
   asked = [];
+  mock.method(Bridge, "opencodeActiveSessions", async () => []);
+  mock.method(Bridge, "codexActivity", async () => []);
   recover = registerHookHandlers({
     reveal: () => asked.push("reveal"), alert() {}, setView() {}, dropPin() {},
   });
 });
 
-afterEach(() => {
-  mock.timers.runAll();
+afterEach(async () => {
   mock.timers.reset();
+  await settle();
   mock.restoreAll();
 });
 
@@ -103,4 +105,78 @@ test("a paused island does not reveal recovered work", async () => {
   await recover();
   assert.equal(task(), undefined);
   assert.deepEqual(asked, []);
+});
+
+const codexTask = () => State.tasks.find(task => task.id === "agent_codex");
+const codexHook = (event, id, extra = {}) => emit("hook", {
+  mochi_agent: "codex", hook_event_name: event, session_id: id, cwd: "/codex", ...extra,
+});
+
+test("a UI reload restores an already-running Codex turn without restarting Codex", async () => {
+  mock.method(Bridge, "codexActivity", async () => [{ id: "thread_one", cwd: "/codex-project", event: "UserPromptSubmit" }]);
+  await recover();
+  assert.equal(codexTask().state, "thinking");
+  assert.equal(codexTask().sessionId, "thread_one");
+  assert.equal(codexTask().sessionCwd, "/codex-project");
+  assert.ok(asked.includes("reveal"));
+});
+
+test("an idle Codex writer does not invent a running turn", async () => {
+  mock.method(Bridge, "codexActivity", async () => [{ id: "thread_idle", cwd: "/codex", event: "Stop" }]);
+  await recover();
+  assert.equal(codexTask(), undefined);
+  assert.deepEqual(asked, []);
+});
+
+test("Codex reconciliation finds missed starts and stops while keeping concurrent turns separate", async () => {
+  let snapshot = [];
+  mock.method(Bridge, "codexActivity", async () => snapshot);
+  await recover();
+  snapshot = ["one", "two"].map(id => ({ id, cwd: `/${id}`, event: "UserPromptSubmit" }));
+  mock.timers.tick(3_000);
+  await settle();
+  assert.equal(codexTask().sessionId, "two");
+  snapshot = [{ id: "one", cwd: "/one", event: "UserPromptSubmit" }, { id: "two", cwd: "/two", event: "Stop" }];
+  mock.timers.tick(3_000);
+  await settle();
+  assert.equal(codexTask().sessionId, "one");
+  assert.equal(codexTask().state, "thinking");
+  snapshot = [];
+  mock.timers.tick(3_000);
+  await settle();
+  assert.equal(codexTask(), undefined, "an exited writer is no longer shown as running");
+});
+
+test("live Codex stop and tool hooks win over delayed activity snapshots", async () => {
+  let reply;
+  mock.method(Bridge, "codexActivity", () => new Promise(resolve => { reply = resolve; }));
+  const pending = recover();
+  await settle();
+  codexHook("Interrupt", "thread_done");
+  reply([{ id: "thread_done", cwd: "/stale", event: "UserPromptSubmit" }]);
+  await pending;
+  assert.equal(codexTask(), undefined);
+
+  mock.method(Bridge, "codexActivity", async () => [{ id: "thread_live", cwd: "/old", event: "UserPromptSubmit" }]);
+  codexHook("PreToolUse", "thread_live", { cwd: "/new", tool_name: "Read", tool_input: { path: "/new/file" } });
+  const steps = [...codexTask().steps];
+  mock.timers.tick(3_000);
+  await settle();
+  assert.equal(codexTask().state, "working");
+  assert.equal(codexTask().sessionCwd, "/new");
+  assert.deepEqual(codexTask().steps, steps);
+});
+
+test("slow Codex activity queries do not accumulate or block OpenCode recovery", async () => {
+  let reply;
+  let reads = 0;
+  mock.method(Bridge, "opencodeActiveSessions", async () => [{ id: "ses_running", cwd: "/opencode" }]);
+  mock.method(Bridge, "codexActivity", () => { reads++; return new Promise(resolve => { reply = resolve; }); });
+  const pending = recover();
+  await settle();
+  assert.equal(task().sessionId, "ses_running");
+  mock.timers.tick(12_000);
+  assert.equal(reads, 1);
+  reply([]);
+  await pending;
 });

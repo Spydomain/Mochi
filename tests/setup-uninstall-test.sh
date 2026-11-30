@@ -95,6 +95,8 @@ AUTOSTART_BACKUP_DIR="$CONFIG_HOME/mochi/autostart-backups"
 write_settings
 install_files
 test -f "$SYSTEMD_DIR/mochi-app.service"
+grep -Fxq 'Restart=always' "$SYSTEMD_DIR/mochi-app.service"
+grep -Fxq 'RestartSec=2' "$SYSTEMD_DIR/mochi-app.service"
 test -f "$SYSTEMD_DIR/mochi-opencode-cleanup.timer"
 "$DATA_HOME/mochi/bin/uninstall-mochi" --purge --yes > "$tmp/uninstall-systemd"
 test ! -e "$SYSTEMD_DIR/mochi-app.service"

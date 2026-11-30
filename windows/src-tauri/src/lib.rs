@@ -6,6 +6,7 @@ mod agents;
 mod chat;
 mod claude;
 mod codex_plan;
+mod codex_activity;
 mod config_file;
 mod desktop;
 mod files;
@@ -28,6 +29,8 @@ mod platform;
 mod portal;
 mod power;
 mod recap;
+#[cfg(target_os = "linux")]
+mod renderer;
 mod security;
 mod secrets;
 mod session_window;
@@ -1014,6 +1017,7 @@ pub fn run() {
             secret_clear,
             refresh_integration,
             opencode::opencode_active_sessions,
+            codex_activity::codex_activity,
             media_control,
             media_set_player,
             weather_find_city,
@@ -1032,8 +1036,6 @@ pub fn run() {
             recap::recap_set_hide_projects,
             recap::recap_mark_shown,
             recap::recap_clear,
-            recap::recap_save_png,
-            recap::recap_reveal_saved,
             desktop::desktop_mochi_info,
             desktop::desktop_mochi_pick_up,
             desktop::desktop_mochi_carry,
@@ -1073,6 +1075,8 @@ pub fn run() {
                     }
                 });
                 platform::make_non_activating(&win);
+                #[cfg(target_os = "linux")]
+                renderer::watch(&win);
                 #[cfg(windows)]
                 webview_drop::install(&handle);
                 island::apply_geometry(&handle, &loaded.screen, false);

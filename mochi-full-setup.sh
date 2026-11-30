@@ -470,7 +470,7 @@ JS
     done
     # Let child processes handle SIGTERM before systemd kills the whole cgroup.
     # In particular, the optional AirDrop daemon restores its radio in a trap.
-    printf '[Unit]\nDescription=Mochi desktop companion\nPartOf=graphical-session.target\nAfter=graphical-session.target\n\n[Service]\nType=simple\nWorkingDirectory=%%h\nExecStart=%s\nKillMode=mixed\nTimeoutStopSec=30s\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target\n' "$BINARY" > "$SYSTEMD_DIR/mochi-app.service"
+    printf '[Unit]\nDescription=Mochi desktop companion\nPartOf=graphical-session.target\nAfter=graphical-session.target\n\n[Service]\nType=simple\nWorkingDirectory=%%h\nExecStart=%s\nKillMode=mixed\nTimeoutStopSec=30s\nRestart=always\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target\n' "$BINARY" > "$SYSTEMD_DIR/mochi-app.service"
   else
     printf '[Desktop Entry]\nType=Application\nName=Mochi\nExec="%s"\nHidden=false\nX-GNOME-Autostart-enabled=true\n' "$BINARY" > "$AUTOSTART_FILE"
     chmod 644 "$AUTOSTART_FILE"

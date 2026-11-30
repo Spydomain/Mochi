@@ -228,15 +228,44 @@ export function registerHookHandlers(island: Island) {
   // The last plan numbers seen survive a restart, as on the Mac.
   State.planUsage ??= restorePlanUsage(storedClaudePlanUsage());
   let observed: Set<string> | null = new Set();
+  let codexVersion = 0;
+  let checkingCodex = false;
+  let codexTimer: number | null = null;
+  let codexOwned = new Set<string>();
   const ready = onEvent<HookPayload>("hook", (payload) => {
     if (payload.mochi_agent === "opencode" && payload.session_id) observed?.add(payload.session_id);
+    if (payload.mochi_agent === "codex") codexVersion++;
     handleHook(island, payload);
   });
+  const recoverCodex = async () => {
+    if (checkingCodex || State.paused) return;
+    checkingCodex = true;
+    const version = codexVersion;
+    try {
+      const sessions = await Bridge.codexActivity();
+      if (sessions === null || State.paused || version !== codexVersion) return;
+      const ids = new Set(sessions.map(session => session.id));
+      for (const session of sessions) {
+        const active = State.agentSessions.isActive("agent_codex", session.id);
+        if ((session.event === "UserPromptSubmit") === active) continue;
+        handleHook(island, { hook_event_name: session.event, mochi_agent: "codex",
+          session_id: session.id, cwd: session.cwd });
+      }
+      for (const id of codexOwned) {
+        if (!ids.has(id) && State.agentSessions.isActive("agent_codex", id)) {
+          handleHook(island, { hook_event_name: "SessionEnd", mochi_agent: "codex", session_id: id });
+        }
+      }
+      codexOwned = ids;
+    } finally { checkingCodex = false; }
+  };
   // Run after launch, once the live listener is ready. Live events always win
   // over a delayed startup snapshot, including a Stop received before its reply.
   return async () => {
     await ready;
     if (!observed) return;
+    if (codexTimer === null) codexTimer = window.setInterval(() => void recoverCodex(), 3_000);
+    const codex = recoverCodex();
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         const sessions = await Bridge.opencodeActiveSessions();
@@ -250,7 +279,7 @@ export function registerHookHandlers(island: Island) {
         }
         if (attempt < 2) await new Promise<void>(resolve => window.setTimeout(resolve, 1000 * (attempt + 1)));
       }
-    } finally { observed = null; }
+    } finally { observed = null; await codex; }
   };
 }
 

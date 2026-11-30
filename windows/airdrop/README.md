@@ -93,6 +93,12 @@ matching SHA-256. This measures local processing, **not radio throughput**.
 
 The receiver runs as `mochi-airdrop.service`, independently of the app window. Closing or restarting Mochi does not stop an enabled radio session; select **Turn off** to stop it. Logout ends the user service. The receiver owns one Bluetooth discovery advertisement while active and removes it on shutdown. It does not reset the Bluetooth controller or intentionally switch the managed Wi-Fi network.
 
+The discovery advertisement re-registers after Bluetooth restarts, adapter power changes, and system resume. A low-frequency check also recovers a lost advertisement without restarting the radio or HTTPS receiver.
+
+If the iPhone retries an accepted file request after losing the reply, Mochi reuses that unconsumed decision only for the same peer, transfer ID, and complete file manifest. Retries do not extend the original two-minute expiry. New transfers, changed files, and retries after an upload was consumed require a new decision.
+
+The receiver completes each consent connection explicitly. While an upload is active, additional requests receive a busy response without opening another consent prompt or replacing the active progress marker. The receive slot is released even if a handler fails.
+
 Mochi's coexistence helper temporarily disables Wi-Fi station power saving while the radio is shared and restores the previous setting when AirDrop stops. This can increase battery use while enabled. The backend may temporarily stop Avahi/mDNS; shared mode is not a promise of uninterrupted Wi-Fi.
 
 A persistent 12-digit hexadecimal service ID is saved in `~/.config/airdrop/config` and passed to OpenDrop. Restarting the receiver reuses that identity rather than advertising a new device. Old iPhone discovery tiles may persist until the phone refreshes its cache.

@@ -86,6 +86,7 @@ export interface AirDropOutbound {
 export const Bridge = {
   boot: () => call<BootInfo>("boot"),
   opencodeActiveSessions: () => call<{ id: string; cwd: string }[]>("opencode_active_sessions"),
+  codexActivity: () => call<{ id: string; cwd: string; event: "UserPromptSubmit" | "Stop" | "Interrupt" }[]>("codex_activity"),
   powerStatus: () => call<PowerStatus>("power_status"),
   weatherFindCity: (query: string) => call<WeatherLocation>("weather_find_city", { query }),
   weatherAutoLocation: (force = false) => call<WeatherLocation>("weather_auto_location", { force }),
@@ -269,10 +270,6 @@ export const Bridge = {
   /** `week` is the Monday (YYYY-MM-DD) the recap opened on its own for. */
   recapMarkShown: (week: string) => call<void>("recap_mark_shown", { week }),
   recapClear: () => call<void>("recap_clear"),
-  /** Writes the PNG (a data URL) into Pictures or Downloads; returns its path. */
-  recapSavePng: (data: string, week: string) => callOrThrow<string>("recap_save_png", { data, week }),
-  /** Opens the folder of the image saved last. */
-  recapRevealSaved: () => call<void>("recap_reveal_saved"),
 
   // ── Mochi on the desktop (src-tauri/src/desktop.rs) ───────────────────────
   desktopInfo: () => call<DesktopInfo>("desktop_mochi_info"),

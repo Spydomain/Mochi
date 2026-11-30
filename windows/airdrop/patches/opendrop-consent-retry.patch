@@ -1,0 +1,78 @@
+--- a/server.py
++++ b/server.py
+@@ -503,33 +503,37 @@
+ 
+     def handle_ask(self):
+         permissions = self.server.mochi_upload_permissions
+-        ticket = permissions.begin(self.client_address)
++        post_data = self._read_request_body()
++        if post_data is None:
++            permissions.revoke_accepted(self.client_address)
++            return
++        try:
++            request = plistlib.loads(post_data)
++            if not isinstance(request, dict):
++                raise ValueError("Ask must be a dictionary")
++            files = request.get("Files") or []
++            if not isinstance(files, list) or any(not isinstance(item, dict) for item in files):
++                raise ValueError("invalid Ask files")
++            urls = ask_items(request)
++            if not files and not urls:
++                raise ValueError("Ask contains no items")
++        except Exception:
++            permissions.revoke_accepted(self.client_address)
++            self._reject_request(400)
++            return
++        ticket = permissions.begin(self.client_address, permissions.fingerprint(request))
+         if ticket is None:
+             self._reject_request(503)
+             return
+         keep_permission = False
+         try:
+-            post_data = self._read_request_body()
+-            if post_data is None:
+-                return
+-            try:
+-                request = plistlib.loads(post_data)
+-                if not isinstance(request, dict):
+-                    raise ValueError("Ask must be a dictionary")
+-                files = request.get("Files") or []
+-                if not isinstance(files, list) or any(not isinstance(item, dict) for item in files):
+-                    raise ValueError("invalid Ask files")
+-                urls = ask_items(request)
+-                if not files and not urls:
+-                    raise ValueError("Ask contains no items")
+-            except Exception:  # plistlib XML and binary decoders use different exception types
+-                self._reject_request(400)
+-                return
+-
+             AirDropUtil.write_debug(self.config, post_data, "receive_ask_request.plist")
+-            if not self._ask_user(post_data):
++            retry = permissions.accepted(self.client_address, ticket)
++            if not retry and not self._ask_user(post_data):
+                 self._reject_request(403)
+                 return
++            if retry:
++                logger.debug("Reusing explicit consent for an unconsumed transfer retry")
+ 
+             ask_response = {
+                 "ReceiverModelName": self.config.computer_model,
+@@ -543,13 +547,12 @@
+             if files and not permissions.accept(self.client_address, ticket):
+                 self._reject_request(403)
+                 return
+-            try:
+-                self._set_response(len(ask_resp_binary))
+-                self.wfile.write(ask_resp_binary)
+-            except OSError:
+-                permissions.cancel(self.client_address, ticket)
+-                raise
++            # An interrupted acceptance reply does not revoke the user's
++            # decision. Only this peer and identical manifest may reuse it,
++            # once, within the original expiration window.
+             keep_permission = bool(files)
++            self._set_response(len(ask_resp_binary))
++            self.wfile.write(ask_resp_binary)
+             for url in urls:
+                 open_url(url)
+         finally:

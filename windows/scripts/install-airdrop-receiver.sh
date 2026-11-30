@@ -15,6 +15,8 @@ formats_delta="$here/../airdrop/patches/opendrop-file-formats.patch"
 progress_delta="$here/../airdrop/patches/opendrop-receive-progress.patch"
 tls_delta="$here/../airdrop/patches/opendrop-concurrent-tls.patch"
 finish_delta="$here/../airdrop/patches/opendrop-receive-finish.patch"
+retry_delta="$here/../airdrop/patches/opendrop-consent-retry.patch"
+close_delta="$here/../airdrop/patches/opendrop-consent-close.patch"
 shopt -s nullglob
 servers=("$venv"/lib/python*/site-packages/opendrop/server.py)
 [[ ${#servers[@]} == 1 ]] || { echo 'Cannot identify the OpenDrop receiver.' >&2; exit 1; }
@@ -27,7 +29,7 @@ receiver_server_current() (
   staged="$(mktemp -d)" || exit 1
   trap 'rm -rf -- "$staged"' EXIT
   cp -- "$server" "$staged/server.py" || exit 1
-  for overlay in "$finish_delta" "$tls_delta" "$progress_delta" "$security_delta" "$delta"; do
+  for overlay in "$close_delta" "$retry_delta" "$finish_delta" "$tls_delta" "$progress_delta" "$security_delta" "$delta"; do
     patch --batch --forward --fuzz=0 --reverse "$staged/server.py" < "$overlay" >/dev/null 2>&1 || exit 1
   done
 )
@@ -54,6 +56,12 @@ cp -- "$(dirname -- "$server")/client.py" "$staged/client.py"
 cp -- "$(dirname -- "$server")/cli.py" "$staged/cli.py"
 cp -- "$(dirname -- "$server")/util.py" "$staged/util.py"
 install -m 644 "$source_module" "$staged/mochi_receive.py"
+if patch --batch --forward --fuzz=0 --dry-run --reverse "$staged/server.py" < "$close_delta" >/dev/null 2>&1; then
+  patch --batch --forward --fuzz=0 --reverse "$staged/server.py" < "$close_delta"
+fi
+if patch --batch --forward --fuzz=0 --dry-run --reverse "$staged/server.py" < "$retry_delta" >/dev/null 2>&1; then
+  patch --batch --forward --fuzz=0 --reverse "$staged/server.py" < "$retry_delta"
+fi
 if patch --batch --forward --fuzz=0 --dry-run --reverse "$staged/server.py" < "$finish_delta" >/dev/null 2>&1; then
   patch --batch --forward --fuzz=0 --reverse "$staged/server.py" < "$finish_delta"
 fi
@@ -85,6 +93,12 @@ patch --batch --forward --fuzz=0 "$staged/server.py" < "$tls_delta" || {
 }
 patch --batch --forward --fuzz=0 "$staged/server.py" < "$finish_delta" || {
   echo 'Unknown receiver upload-ending version; existing files were preserved.' >&2; exit 1;
+}
+patch --batch --forward --fuzz=0 "$staged/server.py" < "$retry_delta" || {
+  echo 'Unknown receiver consent-retry version; existing files were preserved.' >&2; exit 1;
+}
+patch --batch --forward --fuzz=0 "$staged/server.py" < "$close_delta" || {
+  echo 'Unknown receiver consent-connection version; existing files were preserved.' >&2; exit 1;
 }
 if patch --batch --forward --fuzz=0 --dry-run --reverse "$staged/config.py" < "$identity_delta" >/dev/null 2>&1; then
   :

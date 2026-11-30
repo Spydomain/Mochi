@@ -46,6 +46,8 @@ git -C "$tmp/owl" apply --check "$patches/owl-discovery-upgrade-v1.patch"
 git -C "$tmp/owl" apply "$patches/owl-discovery-upgrade-v1.patch"
 git -C "$tmp/owl" diff --binary | cmp - "$patches/owl-local.patch"
 # Installed trees upgrade only through reviewed, exact patch deltas.
+git -C "$tmp/airdrop-mt7921" apply --reverse "$patches/airdrop-mt7921-upgrade-v3.patch"
+[[ "$(git -C "$tmp/airdrop-mt7921" diff --binary | sha256sum | cut -d' ' -f1)" == 2231458af413e217047833006f7fac449dc67e26f9fbe0cfedc8f92bf7005c03 ]]
 git -C "$tmp/airdrop-mt7921" apply --reverse "$patches/airdrop-mt7921-upgrade-v2.patch"
 [[ "$(git -C "$tmp/airdrop-mt7921" diff --binary | sha256sum | cut -d' ' -f1)" == 16ab16d8f3459c9edc9b93525e98d7fa614894e43ccc5063447f42f51d45717b ]]
 git -C "$tmp/airdrop-mt7921" apply --reverse "$patches/airdrop-mt7921-upgrade-v1.patch"
@@ -54,12 +56,15 @@ git -C "$tmp/airdrop-mt7921" apply --check "$patches/airdrop-mt7921-upgrade-v1.p
 git -C "$tmp/airdrop-mt7921" apply "$patches/airdrop-mt7921-upgrade-v1.patch"
 git -C "$tmp/airdrop-mt7921" apply --check "$patches/airdrop-mt7921-upgrade-v2.patch"
 git -C "$tmp/airdrop-mt7921" apply "$patches/airdrop-mt7921-upgrade-v2.patch"
+git -C "$tmp/airdrop-mt7921" apply --check "$patches/airdrop-mt7921-upgrade-v3.patch"
+git -C "$tmp/airdrop-mt7921" apply "$patches/airdrop-mt7921-upgrade-v3.patch"
 git -C "$tmp/airdrop-mt7921" diff --binary | cmp - "$patches/airdrop-mt7921-local.patch"
 # Exercise owl-start without hardware or root. Only awdl0 may get a short queue;
 # a queue configuration failure must not be reported as a successful radio.
 python3 "$repo/tests/airdrop-tap-queue-test.py" "$tmp/airdrop-mt7921/daemon/airdrop-helper"
 python3 "$repo/tests/airdrop-ack-filter-test.py" "$tmp/airdrop-mt7921/daemon/airdrop-helper"
 bash "$repo/tests/airdrop-wake-lifecycle-test.sh" "$tmp/airdrop-mt7921/daemon/airdropd"
+python3 "$repo/tests/airdrop-advertisement-test.py" "$tmp/airdrop-mt7921/tools/blewake-dbus.py"
 installed_opendrop="${XDG_DATA_HOME:-$HOME/.local/share}/mochi/owl/.venv-opendrop"
 opendrop_source="$(find "$installed_opendrop" -path '*/site-packages/opendrop/server.py' -print -quit 2>/dev/null || true)"
 if [[ -n "$opendrop_source" ]]; then
@@ -69,6 +74,14 @@ if [[ -n "$opendrop_source" ]]; then
   progress_patch="$patches/opendrop-receive-progress.patch"
   tls_patch="$patches/opendrop-concurrent-tls.patch"
   finish_patch="$patches/opendrop-receive-finish.patch"
+  retry_patch="$patches/opendrop-consent-retry.patch"
+  close_patch="$patches/opendrop-consent-close.patch"
+  if patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" --dry-run --reverse < "$close_patch" >/dev/null 2>&1; then
+    patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" --reverse < "$close_patch" >/dev/null
+  fi
+  if patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" --dry-run --reverse < "$retry_patch" >/dev/null 2>&1; then
+    patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" --reverse < "$retry_patch" >/dev/null
+  fi
   if patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" --dry-run --reverse < "$finish_patch" >/dev/null 2>&1; then
     patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" --reverse < "$finish_patch" >/dev/null
   fi
@@ -109,6 +122,10 @@ if [[ -n "$opendrop_source" ]]; then
   patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" --dry-run --reverse < "$tls_patch" >/dev/null
   patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" < "$finish_patch" >/dev/null
   patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" --dry-run --reverse < "$finish_patch" >/dev/null
+  patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" < "$retry_patch" >/dev/null
+  patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" --dry-run --reverse < "$retry_patch" >/dev/null
+  patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" < "$close_patch" >/dev/null
+  patch --batch --forward --fuzz=0 "$tmp/opendrop/opendrop/server.py" --dry-run --reverse < "$close_patch" >/dev/null
   "$installed_opendrop/bin/python" "$repo/tests/airdrop-tls-test.py" "$tmp/opendrop/opendrop/server.py"
   "$installed_opendrop/bin/python" "$repo/tests/airdrop-receive-test.py" "$tmp/opendrop/opendrop/server.py" --no-network
   cp "$(dirname "$opendrop_source")/config.py" "$tmp/opendrop/opendrop/config.py"
@@ -142,6 +159,8 @@ if [[ -n "$opendrop_source" ]]; then
   "$installed_opendrop/bin/python" "$repo/tests/airdrop-discovery-test.py" \
     "$tmp/opendrop/opendrop/client.py" "$tmp/opendrop/opendrop/cli.py"
   cp "$tmp/opendrop/opendrop/server.py" "$tmp/workspace-server.py"
+  patch --batch --forward --fuzz=0 --reverse "$tmp/workspace-server.py" < "$close_patch" >/dev/null
+  patch --batch --forward --fuzz=0 --reverse "$tmp/workspace-server.py" < "$retry_patch" >/dev/null
   patch --batch --forward --fuzz=0 --reverse "$tmp/workspace-server.py" < "$finish_patch" >/dev/null
   patch --batch --forward --fuzz=0 --reverse "$tmp/workspace-server.py" < "$tls_patch" >/dev/null
   patch --batch --forward --fuzz=0 --reverse "$tmp/workspace-server.py" < "$progress_patch" >/dev/null

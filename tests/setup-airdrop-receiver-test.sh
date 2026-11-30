@@ -23,7 +23,7 @@ installer="$scripts/install-airdrop-receiver.sh"
 patches="$assets/patches"
 
 if [[ $# == 5 ]]; then
-  cp "$repo/windows/airdrop/patches/"opendrop-{receive-workspace,receive-security,receive-progress,concurrent-tls,receive-finish,stable-service-id,send-discovery,file-formats}.patch "$patches/"
+  cp "$repo/windows/airdrop/patches/"opendrop-{receive-workspace,receive-security,receive-progress,concurrent-tls,receive-finish,consent-retry,consent-close,stable-service-id,send-discovery,file-formats}.patch "$patches/"
   cp -- "$1" "$package/server.py"
   cp -- "$2" "$package/config.py"
   cp -- "$3" "$package/client.py"
@@ -51,6 +51,8 @@ else
   printf 'WORKSPACE = "progress"\n' > "$tmp/progress.py"
   printf 'WORKSPACE = "tls"\n' > "$tmp/tls.py"
   printf 'WORKSPACE = "finished"\n' > "$tmp/finish.py"
+  printf 'WORKSPACE = "consent-retry"\n' > "$tmp/retry.py"
+  printf 'WORKSPACE = "consent-close"\n' > "$tmp/close.py"
   printf 'SERVICE_ID = False\n' > "$package/config.py"
   printf 'SERVICE_ID = True\n' > "$tmp/config-after.py"
   diff -u --label a/server.py --label b/server.py "$package/server.py" "$tmp/workspace.py" > "$patches/opendrop-receive-workspace.patch" || [[ $? == 1 ]]
@@ -58,6 +60,8 @@ else
   diff -u --label a/server.py --label b/server.py "$tmp/security.py" "$tmp/progress.py" > "$patches/opendrop-receive-progress.patch" || [[ $? == 1 ]]
   diff -u --label a/server.py --label b/server.py "$tmp/progress.py" "$tmp/tls.py" > "$patches/opendrop-concurrent-tls.patch" || [[ $? == 1 ]]
   diff -u --label a/server.py --label b/server.py "$tmp/tls.py" "$tmp/finish.py" > "$patches/opendrop-receive-finish.patch" || [[ $? == 1 ]]
+  diff -u --label a/server.py --label b/server.py "$tmp/finish.py" "$tmp/retry.py" > "$patches/opendrop-consent-retry.patch" || [[ $? == 1 ]]
+  diff -u --label a/server.py --label b/server.py "$tmp/retry.py" "$tmp/close.py" > "$patches/opendrop-consent-close.patch" || [[ $? == 1 ]]
   diff -u --label a/config.py --label b/config.py "$package/config.py" "$tmp/config-after.py" > "$patches/opendrop-stable-service-id.patch" || [[ $? == 1 ]]
   printf 'UNICAST = False\n' > "$package/client.py"
   printf 'UNICAST = True\n' > "$tmp/client-after.py"
@@ -134,6 +138,8 @@ cmp "$tmp/current" "$tmp/after"
 
 # Upgrade a workspace-only installation: the new security overlay is required,
 # and existing workspace/identity patches must never be reversed by detection.
+patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-consent-close.patch" >/dev/null
+patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-consent-retry.patch" >/dev/null
 patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-receive-finish.patch" >/dev/null
 patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-concurrent-tls.patch" >/dev/null
 patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-receive-progress.patch" >/dev/null
@@ -147,6 +153,8 @@ snapshot > "$tmp/after"
 cmp "$tmp/current" "$tmp/after"
 
 # Progress-only upgrades also refuse active mutation and preserve strict layering.
+patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-consent-close.patch" >/dev/null
+patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-consent-retry.patch" >/dev/null
 patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-receive-finish.patch" >/dev/null
 patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-concurrent-tls.patch" >/dev/null
 patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-receive-progress.patch" >/dev/null
@@ -166,6 +174,8 @@ cmp "$tmp/current" "$tmp/after"
 
 # A deployed receiver without only the TLS fix must upgrade without reverting
 # consent/progress patches, and must not be changed during an active transfer.
+patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-consent-close.patch" >/dev/null
+patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-consent-retry.patch" >/dev/null
 patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-receive-finish.patch" >/dev/null
 patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-concurrent-tls.patch" >/dev/null
 snapshot > "$tmp/old-tls"
@@ -182,7 +192,27 @@ bash "$installer" "$venv" --verify
 snapshot > "$tmp/after"
 cmp "$tmp/current" "$tmp/after"
 
+# A consent-retry-only upgrade preserves active receivers and supports the
+# exact previously installed overlay stack.
+patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-consent-close.patch" >/dev/null
+patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-consent-retry.patch" >/dev/null
+snapshot > "$tmp/old-retry"
+if bash "$installer" "$venv" --verify > "$tmp/old-retry.log" 2>&1; then
+  echo 'Receiver missing consent retry handling passed verification.' >&2; exit 1
+fi
+if MOCHI_TEST_SERVICE_ACTIVE=1 bash "$installer" "$venv" > "$tmp/active-retry.log" 2>&1; then
+  echo 'Consent retry upgrade mutated an active receiver.' >&2; exit 1
+fi
+snapshot > "$tmp/after"
+cmp "$tmp/old-retry" "$tmp/after"
+bash "$installer" "$venv" > "$tmp/retry-upgrade.log"
+bash "$installer" "$venv" --verify
+snapshot > "$tmp/after"
+cmp "$tmp/current" "$tmp/after"
+
 # Finishing HTTP framing is independently upgradeable and never changed live.
+patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-consent-close.patch" >/dev/null
+patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-consent-retry.patch" >/dev/null
 patch --batch --forward --fuzz=0 --reverse "$package/server.py" < "$patches/opendrop-receive-finish.patch" >/dev/null
 snapshot > "$tmp/old-finish"
 if bash "$installer" "$venv" --verify > "$tmp/old-finish.log" 2>&1; then

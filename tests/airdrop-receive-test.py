@@ -41,7 +41,7 @@ if len(sys.argv) > 1 and sys.argv[1].endswith(".py"):
                and node.value.value is True and any(isinstance(target, ast.Attribute)
                and target.attr == "allow_reuse_address" for target in node.targets)
                for node in ast.walk(tree)), "receiver must permit safe socket reuse after restart"
-    methods = {"handle_upload", "handle_ask", "handle_discover", "_read_request_body", "_reject_request",
+    methods = {"handle_upload", "_receive_upload", "handle_ask", "handle_discover", "_read_request_body", "_reject_request",
                "_ask_user", "_set_response", "handle_expect_100", "do_POST"}
     selected = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in methods]
     handler = ast.ClassDef(name="PatchedHandler", bases=[ast.Name(id="BaseHTTPRequestHandler", ctx=ast.Load())],
@@ -726,6 +726,116 @@ class ControlBodyTests(unittest.TestCase):
 
 @unittest.skipUnless(scope, "supply a security-patched server.py to run handler tests")
 class SecurityHandlerTests(WorkspaceTestCase):
+    def test_repeated_ask_cannot_replace_an_active_uploads_progress(self):
+        first = FakeControl(body=self.retry_request())
+        first.handle_ask()
+        permissions = first.server.mochi_upload_permissions
+        self.assertTrue(permissions.start_upload(first.client_address))
+        retry = FakeControl(body=self.retry_request(), server=first.server)
+        retry.handle_ask()
+        self.assertEqual(retry.responses, [503])
+        self.assertEqual(retry.prompt_count, 0, "the hook must not clear active progress or show another prompt")
+        second = FakeHandler(b'', server=first.server)
+        second.handle_upload()
+        self.assertEqual(second.responses, [403])
+        permissions.finish_upload()
+        later = FakeControl(body=self.retry_request(), server=first.server)
+        later.handle_ask()
+        self.assertEqual(later.prompt_count, 1)
+
+    def test_failed_upload_always_releases_the_receive_slot(self):
+        first = FakeControl(body=self.retry_request())
+        first.handle_ask()
+        upload = FakeHandler(b'', server=first.server)
+        with patch.object(upload, '_receive_upload', side_effect=RuntimeError('failed storage setup')):
+            with self.assertRaises(RuntimeError):
+                upload.handle_upload()
+        later = FakeControl(body=self.retry_request(), server=first.server)
+        later.handle_ask()
+        self.assertEqual(later.prompt_count, 1)
+
+    @unittest.skipIf(NO_NETWORK, "loopback network test disabled")
+    def test_acceptance_ends_keepalive_control_connection_and_preserves_upload_grant(self):
+        class Handler(scope['PatchedHandler']):
+            protocol_version = 'HTTP/1.1'
+            config = SimpleNamespace(computer_model='test', computer_name='Mochi', record_data=None)
+            def _ask_user(self, body):
+                return True
+
+        server = HTTPServer(('127.0.0.1', 0), Handler)
+        server.mochi_upload_permissions = receive.UploadPermissions()
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
+        thread.start()
+        try:
+            body = self.retry_request()
+            with socket.create_connection(server.server_address, timeout=2) as phone:
+                phone.sendall(b'POST /Ask HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n'
+                              + f'Content-Length: {len(body)}\r\n\r\n'.encode() + body)
+                response = bytearray()
+                while block := phone.recv(4096):
+                    response.extend(block)
+            headers, received = bytes(response).split(b'\r\n\r\n', 1)
+            self.assertTrue(headers.startswith(b'HTTP/1.1 200 '))
+            self.assertIn(b'Connection: close', headers)
+            self.assertEqual(plistlib.loads(received)['ReceiverComputerName'], 'Mochi')
+            self.assertTrue(server.mochi_upload_permissions.consume(('127.0.0.1', 0)))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
+
+    def retry_request(self, transfer="same-transfer", name="photo.jpg"):
+        return plistlib.dumps({"TransferID": transfer, "Files": [{"FileName": name, "FileSize": 5}]})
+
+    def test_identical_unconsumed_retry_reuses_explicit_consent_only_once(self):
+        first = FakeControl(body=self.retry_request())
+        first.handle_ask()
+        retry = FakeControl(body=self.retry_request(), server=first.server)
+        retry.handle_ask()
+        self.assertEqual(first.prompt_count, 1)
+        self.assertEqual(retry.prompt_count, 0)
+        self.assertEqual(retry.responses, [200])
+        upload = FakeHandler(dvzip(member("photo.jpg", b"photo") + TRAILER), server=first.server)
+        upload.handle_upload()
+        self.assertEqual(upload.responses, [200])
+        later = FakeControl(body=self.retry_request(), server=first.server)
+        later.handle_ask()
+        self.assertEqual(later.prompt_count, 1, "consumed consent cannot authorize another transfer")
+
+    def test_lost_acceptance_response_can_be_retried_without_another_prompt(self):
+        first = FakeControl(body=self.retry_request())
+        class Disconnected:
+            def write(self, data):
+                raise ConnectionResetError("lost acceptance reply")
+        first.wfile = Disconnected()
+        with self.assertRaises(ConnectionResetError):
+            first.handle_ask()
+        retry = FakeControl(body=self.retry_request(), server=first.server)
+        retry.handle_ask()
+        self.assertEqual(retry.responses, [200])
+        self.assertEqual(retry.prompt_count, 0)
+
+    def test_retry_cannot_extend_consent_or_change_its_manifest(self):
+        now = [0]
+        server = SimpleNamespace(mochi_upload_permissions=receive.UploadPermissions(clock=lambda: now[0]))
+        first = FakeControl(body=self.retry_request(), server=server)
+        first.handle_ask()
+        now[0] = 90
+        retry = FakeControl(body=self.retry_request(), server=server)
+        retry.handle_ask()
+        self.assertEqual(retry.prompt_count, 0)
+        now[0] = receive.UploadPermissions.TTL
+        expired = FakeControl(body=self.retry_request(), server=server)
+        expired.handle_ask()
+        self.assertEqual(expired.prompt_count, 1)
+        changed = FakeControl(body=self.retry_request(name="other.jpg"), server=server)
+        changed.handle_ask()
+        self.assertEqual(changed.prompt_count, 1)
+        different = FakeControl(body=self.retry_request(transfer="different-transfer", name="other.jpg"), server=server)
+        different.handle_ask()
+        self.assertEqual(different.prompt_count, 1)
+
     def assert_denied_before_io(self, handler):
         class Unreadable:
             def read(self, *args):

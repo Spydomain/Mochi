@@ -110,15 +110,21 @@ prepare_repo() {
        git -C "$path" apply --check "$patches/owl-discovery-upgrade-v1.patch"; then
     git -C "$path" apply "$patches/owl-discovery-upgrade-v1.patch"
   elif [[ "$path" == "$backend" &&
+          "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == 2231458af413e217047833006f7fac449dc67e26f9fbe0cfedc8f92bf7005c03 ]] &&
+       git -C "$path" apply --check "$patches/airdrop-mt7921-upgrade-v3.patch"; then
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v3.patch"
+  elif [[ "$path" == "$backend" &&
           "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == 16ab16d8f3459c9edc9b93525e98d7fa614894e43ccc5063447f42f51d45717b ]] &&
        git -C "$path" apply --check "$patches/airdrop-mt7921-upgrade-v2.patch"; then
     git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v2.patch"
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v3.patch"
   elif [[ "$path" == "$backend" &&
           "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == bb5c8a5f308361d765ae32d1ee30624830372340ecc36794422e13f12cb0446a ]] &&
        git -C "$path" apply --check "$patches/airdrop-mt7921-upgrade-v1.patch"; then
     # Only the exact previously shipped tree may be upgraded in place.
     git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v1.patch"
     git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v2.patch"
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v3.patch"
   elif git -C "$path" apply --check "$delta" 2>/dev/null; then
     [[ -z "$(git -C "$path" diff --binary)" ]] || die "Other local edits in $path; preserved."
     git -C "$path" apply "$delta"
