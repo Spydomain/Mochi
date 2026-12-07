@@ -28,13 +28,8 @@ INSTALLED_CONFIRM="$DATA_HOME/mochi/bin/mochi-airdrop-confirm"
 INSTALLED_PICKER="$DATA_HOME/mochi/bin/mochi-airdrop-pick"
 INSTALLED_REVISION="$DATA_HOME/mochi/installed-revision"
 installed_sha="$(sed -n '1p' "$INSTALLED_REVISION" 2>/dev/null || true)"
-NO_AIRDROP=0
-[[ "$(cat "$DATA_HOME/mochi/installed-no-airdrop" 2>/dev/null || true)" != 1 ]] || NO_AIRDROP=1
-
 run_setup() {
-  local -a options=()
-  (( !NO_AIRDROP )) || options+=(--no-airdrop)
-  "$MOCHI_DIR/mochi-full-setup.sh" "${options[@]}"
+  "$MOCHI_DIR/mochi-full-setup.sh" --no-airdrop
 }
 
 installation_complete() {
@@ -47,8 +42,7 @@ installation_complete() {
     cmp -s "$MOCHI_DIR/uninstall-mochi.sh" "$DATA_HOME/mochi/bin/uninstall-mochi" &&
     cmp -s "$MOCHI_DIR/windows/scripts/uninstall-mochi.py" "$DATA_HOME/mochi/bin/uninstall-mochi.py" &&
     cmp -s "$MOCHI_DIR/windows/scripts/mochi-airdrop-confirm.sh" "$INSTALLED_CONFIRM" &&
-    cmp -s "$MOCHI_DIR/windows/scripts/cleanup-opencode-sessions.sh" "$INSTALLED_CLEANUP" &&
-    { ((NO_AIRDROP)) || bash "$MOCHI_DIR/windows/scripts/install-airdrop-mt7922.sh" --verify >/dev/null 2>&1; }
+    cmp -s "$MOCHI_DIR/windows/scripts/cleanup-opencode-sessions.sh" "$INSTALLED_CLEANUP"
 }
 
 verify_install() {

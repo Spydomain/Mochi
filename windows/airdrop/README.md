@@ -1,5 +1,7 @@
 # Mochi AirDrop on Linux
 
+Mochi starts the pinned MT7922 receiver in guarded shared mode on 5 GHz. It chooses an available AirDrop channel (36, 44, or 149) independently of the connected Wi-Fi channel, and stops AirDrop if that connection becomes unstable. The switch is unavailable on 2.4 GHz. Other supported cards can use the [Owly and Omdrop setup](../../README.md#other-linux-wi-fi-adapters-omdrop).
+
 Mochi can control an optional AWDL/AirDrop backend for exchanging files with nearby Apple devices. This guide covers the experimentally supported MediaTek MT7922 receiver, its source bundle, and safe diagnostics. It is not a Windows feature and does not use the optional Apple Live Activity relay.
 
 [Project overview and Linux install](../../README.md) · [Desktop development](../README.md) · [Optional iPhone relay](../../relay/README.md)
@@ -14,7 +16,7 @@ Mochi can control an optional AWDL/AirDrop backend for exchanging files with nea
 | --- | --- |
 | Automated radio setup | MT7922 PCI ID `14c3:0616`, driver `mt7921e`. Other adapters are not enabled by this installer. |
 | Desktop session | Linux with a running systemd user manager for the independent receiver service. |
-| Wi-Fi | An existing 5 GHz association; shared P2P-GO mode keeps that association rather than deliberately disconnecting it. |
+| Wi-Fi | An existing 5 GHz association and at least one usable AirDrop channel under the adapter’s current regulatory settings. |
 | Nearby iPhone | Wi-Fi and Bluetooth enabled; use Everyone for 10 Minutes during testing. |
 | Verified direction | iPhone → Mochi, plus a small generated JPEG from Mochi → iPhone on the MT7922 development machine. |
 | Performance | Experimental shared-radio behavior; discovery, throughput, and Wi-Fi responsiveness can vary. |
@@ -26,13 +28,13 @@ The recorded test received a 76.44 MB video at a receiver-reported average of ab
 From the repository root, as your desktop user:
 
 ```bash
-./mochi-full-setup.sh --check
-./mochi-full-setup.sh
+./mochi-full-setup.sh --legacy-airdrop --check
+./mochi-full-setup.sh --legacy-airdrop
 ```
 
 Setup detects supported hardware, fetches pinned source, builds as the desktop user, and asks for administrator privileges when installing fixed-path, root-owned radio helpers. It does not start the radio. Review the installer and its upstream components first. Use `--no-airdrop` to install Mochi without this optional backend.
 
-For updates, run `./update-mochi.sh` from a clean checkout. A verified, current receiver can remain active through a normal app update. If radio components need replacement, finish the transfer, select **Turn off**, and rerun the updater. Backend installation refuses an active receiver or listener on TCP 8771; it does not stop a live transfer to force an upgrade. Unknown local source edits are preserved for manual review.
+App updates skip legacy radio provisioning. To service an existing legacy setup, finish any transfer, select **Turn off**, and rerun the explicit legacy setup command. Backend installation refuses an active receiver or listener on TCP 8771. Unknown local source edits are preserved for manual review.
 
 Read-only backend checks, also from the repository root:
 
@@ -304,7 +306,7 @@ The app service command applies to the Niri installation; other desktops use XDG
 
 | Symptom | First check |
 | --- | --- |
-| Mochi is absent from the iPhone picker | Confirm receiver readiness, 5 GHz Wi-Fi, Bluetooth, and an open iPhone Share → AirDrop sheet. Allow discovery time. |
+| Mochi is absent from the iPhone picker | Confirm receiver readiness, a supported Wi-Fi channel, Bluetooth, and an open iPhone Share → AirDrop sheet. Allow discovery time. |
 | Automatic decline | Check `hook.log` for expiry, a conflicting request, or an unavailable consent hook. An unanswered prompt expires in 15 seconds. |
 | iPhone sees Mochi, but Find iPhone finds nothing | Keep the iPhone unlocked in receiving mode with Everyone for 10 Minutes enabled and its Share sheet closed. Update to the isolated-socket discovery patch; incoming visibility alone does not verify outbound discovery. |
 | Upload stalls or fails | Keep the source file, test a smaller transfer nearby, inspect the backend log, and check private recovery storage. |

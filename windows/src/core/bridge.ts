@@ -42,6 +42,8 @@ export interface AirDropStatus {
   directory: string | null;
   /** This backend finds the recipient only after files have been chosen. */
   canSendNearby: boolean;
+  /** The installed backend cannot start on the current Wi-Fi connection. */
+  startBlocked?: boolean;
   message: string | null;
 }
 

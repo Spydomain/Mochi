@@ -1,0 +1,40 @@
+diff --git a/daemon/airdropd b/daemon/airdropd
+index 854a742..22d7289 100755
+--- a/daemon/airdropd
++++ b/daemon/airdropd
+@@ -760,12 +760,14 @@ stack_up() {
+     fi
+     chan=$(printf '%s' "$up" | grep -oP '"chan":\K[0-9]+')
+     owlstrategy=$(head -c 16 "${XDG_CONFIG_HOME:-$HOME/.config}/airdrop/strategy" 2>/dev/null | tr -dc 'a-z')
+-    # Single-channel mode: the helper's `up` creates the monitor pair and owl is
+-    # given no vif argument, so there is no reported ACK vif to record. mon1 is
+-    # created here too and losing it is the same silent failure, so watch it by
+-    # name rather than leave the slot empty.
+-    BUILT_ACKVIF=mon1
+-    owlargs=(owl-start "${chan:-36}" "" "$owlstrategy")
++    # Prefer the active monitor, which can ACK unicast. Fall back to mon0
++    # only when the driver could not bring up mon1.
++    BUILT_ACKVIF=mon0
++    if printf '%s' "$up" | grep -q '"active":true' &&
++       [ -n "$(ip -o link show dev mon1 up 2>/dev/null)" ]; then
++      BUILT_ACKVIF=mon1
++    fi
++    owlargs=(owl-start "${chan:-36}" "$BUILT_ACKVIF" "$owlstrategy")
+     log "stack up on ch ${chan:-?}"
+   fi
+ 
+diff --git a/install.sh b/install.sh
+index a6d0781..82ae900 100755
+--- a/install.sh
++++ b/install.sh
+@@ -79,8 +79,8 @@ for owl_patch in owl-tx-backpressure owl-ios26-action-trailer; do
+     die "OWL source differs from the tested version; cannot safely apply $owl_patch_file"
+   fi
+ done
+-[ -f "$OWL_DIR/build/CMakeCache.txt" ] \
+-  || cmake -S "$OWL_DIR" -B "$OWL_DIR/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
++[ -f "$OWL_DIR/build/CMakeCache.txt" ] && [ -f "$OWL_DIR/build/Makefile" ] \
++  || cmake -S "$OWL_DIR" -B "$OWL_DIR/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >/dev/null
+ # Only the owl target. A full build also compiles the bundled googletest, which
+ # fails under current GCC (-Werror=maybe-uninitialized) and is not needed here.
+ cmake --build "$OWL_DIR/build" --target owl -j"$(nproc)" >/dev/null \

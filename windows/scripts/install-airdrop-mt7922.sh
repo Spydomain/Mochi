@@ -110,14 +110,29 @@ prepare_repo() {
        git -C "$path" apply --check "$patches/owl-discovery-upgrade-v1.patch"; then
     git -C "$path" apply "$patches/owl-discovery-upgrade-v1.patch"
   elif [[ "$path" == "$backend" &&
+          "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == 31ba47184cd76505cd2bd2853cbc22ff4493cd0d32d423cbb260ee63e8cb1665 ]]; then
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v5.patch"
+  elif [[ "$path" == "$backend" &&
+          "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == 06d9fab8f3626923164030a6f011e3c939432241921ff9cf8f4818463354782d ]]; then
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v4-local.patch"
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v5.patch"
+  elif [[ "$path" == "$backend" &&
+          "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == 634aa6736b81b4f92f25811972d64bc3420469e5cfa91e58b8d638afc1e033e8 ]]; then
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v4.patch"
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v5.patch"
+  elif [[ "$path" == "$backend" &&
           "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == 2231458af413e217047833006f7fac449dc67e26f9fbe0cfedc8f92bf7005c03 ]] &&
        git -C "$path" apply --check "$patches/airdrop-mt7921-upgrade-v3.patch"; then
     git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v3.patch"
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v4.patch"
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v5.patch"
   elif [[ "$path" == "$backend" &&
           "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == 16ab16d8f3459c9edc9b93525e98d7fa614894e43ccc5063447f42f51d45717b ]] &&
        git -C "$path" apply --check "$patches/airdrop-mt7921-upgrade-v2.patch"; then
     git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v2.patch"
     git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v3.patch"
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v4.patch"
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v5.patch"
   elif [[ "$path" == "$backend" &&
           "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == bb5c8a5f308361d765ae32d1ee30624830372340ecc36794422e13f12cb0446a ]] &&
        git -C "$path" apply --check "$patches/airdrop-mt7921-upgrade-v1.patch"; then
@@ -125,6 +140,8 @@ prepare_repo() {
     git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v1.patch"
     git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v2.patch"
     git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v3.patch"
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v4.patch"
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v5.patch"
   elif git -C "$path" apply --check "$delta" 2>/dev/null; then
     [[ -z "$(git -C "$path" diff --binary)" ]] || die "Other local edits in $path; preserved."
     git -C "$path" apply "$delta"
@@ -194,6 +211,13 @@ elif patch --batch --forward --fuzz=0 -d "$hostapd" -p1 --dry-run < "$patches/ho
 else
   die "Unknown hostapd source changes in $hostapd; preserved."
 fi
+if patch --batch --forward --fuzz=0 -d "$hostapd" -p1 --dry-run --reverse < "$patches/hostapd-openssl-opaque-asn1.patch" >/dev/null 2>&1; then
+  :
+elif patch --batch --forward --fuzz=0 -d "$hostapd" -p1 --dry-run < "$patches/hostapd-openssl-opaque-asn1.patch" >/dev/null 2>&1; then
+  patch --batch --forward --fuzz=0 -d "$hostapd" -p1 < "$patches/hostapd-openssl-opaque-asn1.patch"
+else
+  die "Unknown OpenSSL compatibility changes in $hostapd; preserved."
+fi
 if [[ ! -f "$hostapd/hostapd/.config" ]]; then
   cp "$hostapd/hostapd/defconfig" "$hostapd/hostapd/.config"
   # hostapd 2.11 requires libnl3 when built with nl80211.
@@ -206,6 +230,11 @@ grep -aq 'HOSTAPD_P2P_GO=1' "$hostapd/hostapd/hostapd" || die 'Built hostapd lac
 
 # Upstream installs only root-owned fixed helper paths, validates sudoers with
 # visudo and builds the pinned OWL/OpenDrop receiver. No radio is started here.
+# A failed CMake configure can leave only CMakeCache.txt behind. Remove that
+# incomplete build tree so the pinned installer regenerates its Makefile.
+if [[ -f "$owl/build/CMakeCache.txt" && ! -f "$owl/build/Makefile" ]]; then
+  rm -rf -- "$owl/build"
+fi
 OWL_DIR="$owl" bash "$backend/install.sh" --yes
 bash "$here/install-airdrop-receiver.sh" "$owl/.venv-opendrop"
 [[ -x "$owl/.venv-opendrop/bin/opendrop" ]] || die 'Patched OpenDrop is missing.'

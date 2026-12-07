@@ -17,6 +17,9 @@ pub struct Status {
     /// Whether a backend supports sending without a named, selected peer.
     /// Keep this false: a nearby device is not necessarily the user's phone.
     pub can_send_nearby: bool,
+    /// An installed backend cannot start on the current Wi-Fi connection.
+    #[serde(default)]
+    pub start_blocked: bool,
     pub message: Option<String>,
 }
 
@@ -83,6 +86,7 @@ mod linux {
 
     static SWITCH: OnceLock<Mutex<()>> = OnceLock::new();
     static STARTED_BY_MOCHI: AtomicBool = AtomicBool::new(false);
+    static LEGACY_ACTIVE: AtomicBool = AtomicBool::new(false);
     static TRANSFER_CACHE: OnceLock<StdMutex<TransferCache>> = OnceLock::new();
     static OPERATIONS: OnceLock<StdMutex<OperationControl>> = OnceLock::new();
     const CANCELLED: &str = "AirDrop operation cancelled because Turn off was requested.";
@@ -116,7 +120,7 @@ mod linux {
     pub fn discovery() -> Discovery {
         let state = discovery_state().lock().unwrap();
         let mut value = state.0.clone();
-        value.supported = mt7922_daemon().is_some();
+        value.supported = LEGACY_ACTIVE.load(Ordering::Relaxed) && mt7922_daemon().is_some();
         if !value.running { value.peers.retain(|peer| peer.name.is_some()); }
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         expire_cached_peers(&mut value.peers, now);
@@ -320,7 +324,7 @@ mod linux {
         state: Option<String>,
         total_bytes: Option<u64>,
     }
-    const SETUP: &str = "Install omdrop-owl and Omdrop (0.16.0+), then run omdrop setup and omdrop doctor. See Mochi's AirDrop setup in README.md.";
+    const SETUP: &str = "Install Owly, its omdrop-owl integration, and Omdrop (0.16.0+). See Mochi's AirDrop setup in README.md.";
     const MT7922_SETUP: &str = "Finish the MT7922 radio installation in the Mochi AirDrop installation terminal, then restart Mochi.";
 
     #[derive(Clone, serde::Deserialize, serde::Serialize)]
@@ -380,13 +384,17 @@ mod linux {
                 let now = incoming().ok().flatten().map(|item| item.id);
                 if now != seen {
                     if now.is_some() {
-                        // Wake the GTK surface without stealing keyboard focus
-                        // from a running agent or changing the radio session.
+                        // An incoming AirDrop request is an explicit user
+                        // decision. Make the island visible even when it was
+                        // minimized or hidden behind another window; otherwise
+                        // the consent hook waits while the phone appears stuck.
                         let handle = app.clone();
                         let _ = app.run_on_main_thread(move || {
                             if let Some(win) = handle.get_webview_window(crate::island::WINDOW_LABEL) {
+                                let _ = win.unminimize();
                                 let _ = win.show();
                                 let _ = win.set_always_on_top(true);
+                                let _ = win.set_focus();
                             }
                         });
                     }
@@ -659,6 +667,23 @@ mod linux {
         executable_daemon_in(&crate::platform::local_dir())
     }
 
+    fn has_mt7922(net: &std::path::Path) -> bool {
+        std::fs::read_dir(net).is_ok_and(|entries| entries.filter_map(Result::ok).any(|entry| {
+            let device = entry.path().join("device");
+            std::fs::read_to_string(device.join("vendor")).is_ok_and(|s| s.trim() == "0x14c3")
+                && std::fs::read_to_string(device.join("device")).is_ok_and(|s| s.trim() == "0x0616")
+                && std::fs::canonicalize(device.join("driver")).is_ok_and(|path| path.ends_with("mt7921e"))
+        }))
+    }
+
+    fn use_builtin_airdrop() -> bool {
+        // An installed and configured Owly integration can select a different
+        // adapter. A leftover MT7922 install alone must not shadow Intel.
+        !(executable().is_some() && owly_installed())
+            && mt7922_daemon().is_some()
+            && has_mt7922(std::path::Path::new("/sys/class/net"))
+    }
+
     fn executable_daemon_in(data: &std::path::Path) -> Option<PathBuf> {
         let daemon = data.join("airdrop-mt7921/daemon/airdropd");
         use std::os::unix::fs::PermissionsExt;
@@ -669,27 +694,6 @@ mod linux {
             .map(|_| daemon)
     }
 
-    fn mt7922_ready() -> Result<PathBuf, String> {
-        let daemon = mt7922_daemon().ok_or(MT7922_SETUP)?;
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        for path in [
-            "/usr/local/bin/airdrop-helper",
-            "/usr/local/bin/airdrop-owl",
-            "/usr/local/bin/airdrop-go-hostapd",
-        ] {
-            let metadata = std::fs::metadata(path).map_err(|_| MT7922_SETUP.to_string())?;
-            if !metadata.is_file()
-                || metadata.uid() != 0
-                || metadata.permissions().mode() & 0o022 != 0
-                || metadata.permissions().mode() & 0o111 == 0
-            {
-                return Err(format!(
-                    "{path} must be an executable owned by root and not writable by other users."
-                ));
-            }
-        }
-        Ok(daemon)
-    }
 
     fn executable() -> Option<PathBuf> {
         let mut paths = Vec::new();
@@ -709,69 +713,107 @@ mod linux {
         })
     }
 
-    /// Omdrop can use exclusive mode on several drivers. Unless its selected
-    /// adapter is separate from the connected one, do not risk taking Wi-Fi
-    /// down from a button in Mochi.
-    fn wifi_disconnect_risk() -> Option<String> {
-        let selected = std::fs::read_to_string("/etc/omdrop/infra-iface")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                let mut interfaces = std::fs::read_dir("/sys/class/net")
-                    .ok()?
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>();
-                interfaces.sort();
-                interfaces.into_iter().find(|name| {
-                    let path = PathBuf::from("/sys/class/net").join(name);
-                    if !path.join("phy80211").exists() {
-                        return false;
-                    }
-                    std::process::Command::new("iw")
-                        .args(["dev", name, "info"])
-                        .output()
-                        .is_ok_and(|out| {
-                            out.status.success()
-                                && String::from_utf8_lossy(&out.stdout).contains("type managed")
-                        })
-                })
-            });
-        let Some(selected) = selected else {
-            return Some("Could not identify Omdrop's selected Wi-Fi adapter; refusing to risk disconnecting your network.".into());
-        };
-        // Do not interpret arbitrary paths from a local configuration file.
-        if !selected
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
-        {
-            return Some("Omdrop's configured Wi-Fi interface name is invalid.".into());
+    const OMDROP_RADIO: &str = "/usr/lib/omdrop/omdrop-discoverable";
+    const OMDROP_SENDER: &str = "/usr/lib/omdrop/send-to-peer";
+    const OWLY_HOOK: &str = "/usr/lib/omdrop-owl/omdrop-owl";
+    const MT7922_WIFI_STOP: &str = "AirDrop stopped to protect Wi-Fi.";
+    const MT7922_WIFI_24_UNAVAILABLE: &str = "AirDrop not available on 2.4 GHz Wi‑Fi";
+    const MT7922_WIFI_NEEDS_5: &str = "AirDrop needs a 5 GHz Wi-Fi connection.";
+
+    fn omdrop_command(binary: PathBuf) -> Command {
+        let mut command = Command::new(binary);
+        if owly_installed() {
+            command
+                .env("OMDROP_DISCOVERABLE", OMDROP_RADIO)
+                .env("OMDROP_SENDER", OMDROP_SENDER);
         }
-        let path = PathBuf::from("/sys/class/net").join(&selected);
-        let Some(driver) = std::fs::canonicalize(path.join("device/driver")).ok() else {
-            return Some(format!(
-                "Could not identify the driver for {selected}; refusing to risk Wi-Fi."
-            ));
-        };
-        let Some(carrier) = std::fs::read_to_string(path.join("carrier")).ok() else {
-            return Some(format!(
-                "Could not determine whether {selected} is connected to Wi-Fi."
-            ));
-        };
-        let connected = carrier.trim() == "1";
-        if connected {
-            return Some(format!(
-                "AirDrop on {selected} may disconnect your Wi-Fi (driver {}). Use a separate supported USB Wi-Fi adapter and set /etc/omdrop/infra-iface to it.",
-                driver.file_name().unwrap_or_default().to_string_lossy()
+        command
+    }
+
+    fn owly_installed() -> bool {
+        ["/usr/bin/owly", OWLY_HOOK, OMDROP_RADIO, OMDROP_SENDER]
+            .iter()
+            .all(|path| std::path::Path::new(path).is_file())
+    }
+
+    fn owly_wifi_safety(report: &serde_json::Value, net: &std::path::Path) -> Result<(), String> {
+        let station = report["station"].as_str().filter(|name| {
+            !name.is_empty() && *name != "." && *name != ".."
+                && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+        }).ok_or("Owly did not identify its Wi-Fi interface.")?;
+        let station_path = net.join(station);
+        let phy = std::fs::canonicalize(station_path.join("phy80211"))
+            .map_err(|_| "Could not identify the physical radio selected by Owly.")?;
+        if phy.file_name().and_then(|name| name.to_str()) != report["card"]["phy"].as_str() {
+            return Err("Owly's selected Wi-Fi radio changed. Try again.".into());
+        }
+
+        // Check the PHY, not just the selected interface. Two interfaces can
+        // share one radio; repurposing either can disconnect the other.
+        let mut connected = false;
+        for entry in std::fs::read_dir(net).map_err(|_| "Could not inspect Wi-Fi interfaces.")? {
+            let path = entry.map_err(|_| "Could not inspect a Wi-Fi interface.")?.path();
+            if std::fs::canonicalize(path.join("phy80211")).ok().as_ref() != Some(&phy) {
+                continue;
+            }
+            match std::fs::read_to_string(path.join("carrier")).as_deref().map(str::trim) {
+                Ok("1") => connected = true,
+                Ok("0") => {}
+                // Linux can reject a carrier read while an interface is down.
+                _ if std::fs::read_to_string(path.join("flags")).ok().and_then(|flags| {
+                    u32::from_str_radix(flags.trim().strip_prefix("0x")?, 16).ok()
+                }).is_some_and(|flags| flags & 1 == 0) => {}
+                _ => return Err(format!("Could not verify Wi-Fi link state on {}.", path.display())),
+            }
+        }
+
+        // Owly explicitly tests concurrent AWDL on this AX211 PCI ID and
+        // ends that mode on a station disconnect or roam. Most Intel cards
+        // require exclusive mode. MediaTek shared modes can bounce the link
+        // at teardown, even when they work during the transfer.
+        let concurrent_ax211 = report["driver"] == "iwlwifi"
+            && report["device"] == "8086:51f0"
+            && report["status"] == "tested"
+            && report["mode"] == "concurrent"
+            && report["card"]["go_beside_station"] == true
+            && std::fs::canonicalize(station_path.join("device/driver"))
+                .is_ok_and(|driver| driver.ends_with("iwlwifi"))
+            && std::fs::read_to_string(station_path.join("device/vendor"))
+                .is_ok_and(|vendor| vendor.trim() == "0x8086")
+            && std::fs::read_to_string(station_path.join("device/device"))
+                .is_ok_and(|device| device.trim() == "0x51f0")
+            && std::fs::read_to_string(station_path.join("carrier")).is_ok_and(|state| state.trim() == "1");
+        if connected && !concurrent_ax211 {
+            return Err(format!(
+                "AirDrop would risk disconnecting Wi-Fi on {station}. Select a separate compatible adapter in /etc/owly/radio.toml. Your Wi-Fi can use 2.4 GHz or 5 GHz."
             ));
         }
-        None
+        match report["mode"].as_str() {
+            Some("exclusive" | "active-monitor") if !connected => Ok(()),
+            Some("concurrent") if concurrent_ax211 => Ok(()),
+            _ => Err("Owly did not select an AirDrop mode that can preserve this Wi-Fi connection.".into()),
+        }
+    }
+
+    async fn check_owly_radio() -> Result<(), String> {
+        if !owly_installed() { return Err(SETUP.into()); }
+        let output = tokio::time::timeout(Duration::from_secs(6),
+            Command::new("/usr/bin/owly").args(["doctor", "--json"]).kill_on_drop(true).output(),
+        ).await.map_err(|_| "Owly did not report its Wi-Fi radio in time.")?
+            .map_err(|_| "Could not check Owly's Wi-Fi radio.")?;
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "Owly returned an invalid radio report.")?;
+        if !output.status.success() {
+            let problems = report["missing"].as_array().into_iter().flatten()
+                .filter_map(|item| item["say"].as_str()).collect::<Vec<_>>().join(" ");
+            return Err(if problems.is_empty() { "Owly's AirDrop radio is unavailable.".into() } else { problems });
+        }
+        owly_wifi_safety(&report, std::path::Path::new("/sys/class/net"))
     }
 
     async fn run(args: &[&str], seconds: u64) -> Result<(bool, String), String> {
         let binary = executable().ok_or(SETUP)?;
-        let mut command = Command::new(binary);
+        let mut command = omdrop_command(binary);
         command.args(args).kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(seconds), command.output())
             .await
@@ -816,6 +858,17 @@ mod linux {
         mon: bool,
         active: bool,
         go: bool,
+        #[serde(default)]
+        assoc: bool,
+        chan: Option<u16>,
+    }
+
+    // The base shared mode may have only mon0 when the optional active
+    // monitor (mon1) cannot be created; P2P-GO reports the same shape with
+    // go=true. The monitor interface is the authoritative radio-up signal;
+    // listener ownership is checked separately before receiving is reported.
+    fn mt7922_radio_is_up(radio: &Mt7922RadioState) -> bool {
+        radio.mon
     }
 
     /// The daemon's state file can survive a crashed or externally stopped
@@ -837,7 +890,7 @@ mod linux {
 
     async fn mt7922_radio_active() -> Result<bool, String> {
         let radio = mt7922_radio_state().await?;
-        Ok(radio.mon && radio.active && radio.go)
+        Ok(mt7922_radio_is_up(&radio))
     }
 
     async fn mt7922_stop_radio_helpers() -> Result<(), String> {
@@ -859,38 +912,37 @@ mod linux {
     }
 
     async fn mt7922_receiver_listening() -> bool {
+        mt7922_receiver_process().await.is_some()
+    }
+
+    async fn mt7922_receiver_process() -> Option<u32> {
         // Root-owned radio helpers may survive a restart, but they are not an
         // AirDrop receiver on their own. A real receiver must still own the
         // HTTPS listening socket; this avoids claiming "Receiving" from a
         // stale daemon state file plus orphaned helpers.
-        Command::new("ss")
+        let output = Command::new("ss")
             .args(["-ltnpH", "( sport = :8771 )"])
             .output()
             .await
-            .is_ok_and(|out| out.status.success() && receiver_socket_owned(
-                &String::from_utf8_lossy(&out.stdout), std::path::Path::new("/proc"),
-                &crate::platform::local_dir().join("owl/.venv-opendrop/bin/opendrop"),
-            ))
+            .ok()?;
+        if !output.status.success() { return None; }
+        receiver_socket_process(
+            &String::from_utf8_lossy(&output.stdout), std::path::Path::new("/proc"),
+            &crate::platform::local_dir().join("owl/.venv-opendrop/bin/opendrop"),
+        )
     }
 
-    fn receiver_socket_owned(sockets: &str, proc_root: &std::path::Path, opendrop: &std::path::Path) -> bool {
+    fn receiver_socket_process(sockets: &str, proc_root: &std::path::Path, opendrop: &std::path::Path) -> Option<u32> {
         use std::os::unix::fs::MetadataExt;
         sockets.split("pid=").skip(1).filter_map(|part| {
             part.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok()
-        }).any(|pid| {
+        }).find(|pid| {
             let worker = proc_root.join(pid.to_string());
             if !worker.metadata().is_ok_and(|m| m.uid() == unsafe { libc::geteuid() }) { return false; }
             let Ok(argv) = std::fs::read(worker.join("cmdline")) else { return false };
             let args: Vec<&[u8]> = argv.split(|b| *b == 0).collect();
             args.contains(&opendrop.as_os_str().as_encoded_bytes()) && args.contains(&b"receive".as_slice())
         })
-    }
-
-    async fn mt7922_port_in_use() -> bool {
-        // An unrelated listener is not our receiver and must never be stopped,
-        // but it still prevents a new receiver from binding this port.
-        Command::new("ss").args(["-ltnH", "( sport = :8771 )"])
-            .output().await.is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
     }
 
     struct IdleReceiverGuard(std::fs::File);
@@ -939,6 +991,12 @@ mod linux {
                 && String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().is_ok_and(|pid| pid != 0))
     }
 
+    async fn legacy_active() -> bool {
+        let active = mt7922_service_running().await || mt7922_receiver_listening().await;
+        LEGACY_ACTIVE.store(active, Ordering::Relaxed);
+        active
+    }
+
     async fn stop_mt7922_service() -> Result<(), String> {
         let output = tokio::time::timeout(Duration::from_secs(35),
             Command::new("systemctl").args(["--user", "stop", "mochi-airdrop.service"])
@@ -949,64 +1007,136 @@ mod linux {
         Ok(())
     }
 
-    /// The receiver survives Mochi UI restarts. Read its actual OpenDrop
-    /// worker's cwd rather than guessing the destination from new settings or
-    /// from a stale page-local value. The child must belong to our user service
-    /// and be the installed OpenDrop receive command, not an unrelated process.
     async fn mt7922_live_directory() -> Option<String> {
-        let output = Command::new("systemctl")
-            .args(["--user", "show", "mochi-airdrop.service", "-p", "MainPID", "--value"])
-            .output().await.ok()?;
-        if !output.status.success() { return None; }
-        let pid = String::from_utf8_lossy(&output.stdout).trim().parse::<u32>().ok()?;
-        if pid == 0 { return None; }
-        let process = PathBuf::from(format!("/proc/{pid}"));
-        let daemon = mt7922_daemon()?;
-        let argv = std::fs::read(process.join("cmdline")).ok()?;
-        if !argv.split(|b| *b == 0).any(|part| part == daemon.to_string_lossy().as_bytes()) ||
-            !argv.split(|b| *b == 0).any(|part| part == b"run") {
-            return None;
-        }
-        let children = std::fs::read_to_string(process.join(format!("task/{pid}/children"))).ok()?;
-        let opendrop = crate::platform::local_dir().join("owl/.venv-opendrop/bin/opendrop");
-        for child in children.split_whitespace().filter_map(|s| s.parse::<u32>().ok()) {
-            let worker = PathBuf::from(format!("/proc/{child}"));
-            let Ok(args) = std::fs::read(worker.join("cmdline")) else { continue };
-            let args: Vec<&[u8]> = args.split(|b| *b == 0).collect();
-            if !args.contains(&opendrop.to_string_lossy().as_bytes()) || !args.contains(&b"receive".as_slice()) {
-                continue;
-            }
-            let Ok(directory) = std::fs::read_link(worker.join("cwd")) else { continue };
-            if directory.is_absolute() && directory.is_dir() {
-                return Some(directory.to_string_lossy().into_owned());
-            }
+        let pid = mt7922_receiver_process().await?;
+        let directory = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+        if directory.is_absolute() && directory.is_dir() {
+            return Some(directory.to_string_lossy().into_owned());
         }
         None
     }
 
-    async fn wait_for_mt7922_session(running: bool, seconds: u64) -> Result<(), String> {
+    async fn wait_for_mt7922_stop(seconds: u64) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
         loop {
             let radio = mt7922_radio_state().await?;
-            let listener = mt7922_receiver_listening().await;
-            let active = radio.mon && radio.active && radio.go && listener
-                && mt7922_live_directory().await.is_some();
-            let stopped = !radio.mon && !radio.active && !radio.go && !listener;
-            if (running && active) || (!running && stopped) {
+            if !radio.mon && !radio.active && !radio.go && !mt7922_receiver_listening().await {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err(if running {
-                    "The AirDrop receiver did not start listening in time.".into()
-                } else {
-                    "The AirDrop receiver did not stop in time.".into()
-                });
+                return Err("The AirDrop receiver did not stop in time.".into());
             }
-            // The daemon has already paid the expensive radio/TLS startup; use
-            // a short final poll so the toggle becomes responsive as soon as
-            // the listener exists rather than up to another 150 ms later.
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
         }
+    }
+
+    fn mt7922_guard_marker() -> Option<PathBuf> {
+        Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("airdropd/mochi-wifi-stop"))
+    }
+
+    fn mt7922_guard_notice() -> Option<&'static str> {
+        match std::fs::read_to_string(mt7922_guard_marker()?).ok()?.trim() {
+            "wifi" => Some(MT7922_WIFI_STOP),
+            "unsupported-band" => Some(MT7922_WIFI_NEEDS_5),
+            "no-channel" => Some("No supported AirDrop channel is available on this Wi-Fi card."),
+            _ => None,
+        }
+    }
+
+    fn mt7922_idle_status(radio: Option<&Mt7922RadioState>, guard_notice: Option<&str>) -> Status {
+        let start_blocked = radio.is_some_and(|radio| radio.assoc && matches!(radio.chan, Some(1..=14)));
+        Status {
+            installed: true,
+            start_blocked,
+            message: if start_blocked {
+                Some(MT7922_WIFI_24_UNAVAILABLE.into())
+            } else {
+                guard_notice.map(str::to_owned)
+            },
+            ..Status::default()
+        }
+    }
+
+    fn mt7922_station_channel(associated: bool, channel: Option<u16>) -> Result<u16, String> {
+        if !associated {
+            return Err("Connect to Wi-Fi to use AirDrop.".into());
+        }
+        match channel {
+            Some(1..=14) => Err(MT7922_WIFI_24_UNAVAILABLE.into()),
+            // The guard checks the actual frequency (6 GHz reuses channel
+            // numbers) and chooses a separate, legal AWDL channel at launch.
+            Some(channel @ 15..=184) => Ok(channel),
+            Some(_) => Err(MT7922_WIFI_NEEDS_5.into()),
+            None => Err("Could not read the Wi-Fi channel.".into()),
+        }
+    }
+
+    async fn mt7922_start(name: &str, directory: &str) -> Result<Status, String> {
+        let daemon = mt7922_daemon().ok_or(MT7922_SETUP)?;
+        let (name, directory) = preferences(name, directory)?;
+        let confirm = crate::platform::local_dir().join("bin/mochi-airdrop-confirm");
+        if !confirm.is_file() { return Err("The AirDrop accept prompt is missing. Rerun setup.".into()); }
+        let marker = mt7922_guard_marker().ok_or("Could not find the AirDrop session directory.")?;
+        let idle = lock_idle_receiver()?;
+        let sockets = Command::new("ss").args(["-ltnH", "( sport = :8771 )"]).output().await
+            .map_err(|_| "Could not check the AirDrop port.")?;
+        let radio = mt7922_radio_state().await?;
+        let status = mt7922_idle_status(Some(&radio), None);
+        if status.start_blocked {
+            return Ok(status);
+        }
+        if !sockets.status.success() || !sockets.stdout.is_empty() || radio.mon || radio.active || radio.go {
+            return Err("Another AirDrop session is using the radio or port.".into());
+        }
+        let station_channel = mt7922_station_channel(radio.assoc, radio.chan)?;
+        let _ = std::fs::remove_file(&marker);
+        if let Ok(path) = consent_dir() {
+            let _ = std::fs::remove_file(path.with_file_name("transfer.json"));
+        }
+
+        let mut receiver = Command::new("systemd-run");
+        receiver.args([
+            "--user", "--collect", "--quiet", "--unit=mochi-airdrop",
+            "--service-type=exec", "--expand-environment=no",
+            "--property=PartOf=graphical-session.target",
+            "--property=KillMode=mixed", "--property=TimeoutStopSec=25s",
+            "--setenv=AIRDROP_MODE=shared", "--setenv=AIRDROP_ALWAYS=1",
+            "--setenv=AIRDROP_GO_FOLLOW=0", "--setenv=AIRDROP_DUALCHAN=1",
+            "--setenv=AIRDROP_SHARED_CH6=0",
+            "--setenv=AIRDROP_TIDY_ON=0", "--setenv=AIRDROP_REANNOUNCE=2",
+            "--setenv=AIRDROP_STALL_FLOOR=30", "--setenv=AIRDROP_STALL_TIMEOUT=60",
+            "--setenv=AIRDROP_UPLOAD_IDLE_TIMEOUT=300",
+        ]);
+        receiver.arg(format!("--setenv=AIRDROP_NAME={name}"))
+            .arg(format!("--setenv=AIRDROP_CONFIRM={}", confirm.display()));
+        if let Some(directory) = directory {
+            receiver.arg(format!("--setenv=RECV_DIR={}", directory.display()));
+        }
+        receiver.args(["/usr/bin/bash", "-c", include_str!("../../scripts/mochi-airdrop-guard.sh"), "mochi-airdrop-guard"])
+            .arg(daemon).arg(station_channel.to_string()).arg(marker);
+        // The daemon takes this same lock before configuring the radio.
+        drop(idle);
+        let output = tokio::time::timeout(Duration::from_secs(8), receiver.kill_on_drop(true).output()).await
+            .map_err(|_| "AirDrop did not start in time.")?
+            .map_err(|_| "Could not launch AirDrop.")?;
+        if !output.status.success() {
+            return Err("Could not start AirDrop.".into());
+        }
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(18);
+        while tokio::time::Instant::now() < deadline && mt7922_service_running().await {
+            if mt7922_receiver_listening().await {
+                if let Ok(status) = mt7922_status().await {
+                    if status.visible {
+                        LEGACY_ACTIVE.store(true, Ordering::Relaxed);
+                        return Ok(status);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let _ = stop_mt7922_service().await;
+        Err(mt7922_guard_notice().unwrap_or("AirDrop did not start listening.").into())
     }
 
     async fn mt7922_status() -> Result<Status, String> {
@@ -1039,6 +1169,7 @@ mod linux {
             remaining: None,
             directory,
             can_send_nearby: false,
+            start_blocked: false,
             message: if daemon_active && !radio_active {
                 Some(
                     "AirDrop is off: its previous radio session ended. Turn it on to receive."
@@ -1053,152 +1184,48 @@ mod linux {
                 raw.detail.or(Some(
                     "The MT7922 AirDrop radio could not become visible.".into(),
                 ))
-            } else if !active {
-                mt7922_ready().err()
             } else {
                 None
             },
         })
     }
 
-    async fn mt7922_set(enabled: bool, name: &str, directory: &str) -> Result<Status, String> {
-        if enabled {
-            let daemon = mt7922_ready()?;
-            let (name, directory) = preferences(name, directory)?;
-            if mt7922_status().await?.receiving {
-                return mt7922_status().await;
-            }
-            // A startup/send session owns this lock before it opens a socket.
-            // Hold it through orphan cleanup; a missing listener is NOT proof
-            // that an existing standalone daemon is abandoned.
-            let idle_guard = lock_idle_receiver()?;
-            if mt7922_port_in_use().await {
-                return Err("TCP port 8771 is already in use. Mochi will not replace another receiver or stop an unrelated service.".into());
-            }
-            if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
-                let _ = std::fs::remove_file(
-                    PathBuf::from(runtime).join("mochi-airdrop/transfer.json"),
-                );
-            }
-            let radio = mt7922_radio_state().await?;
-            if radio.mon || radio.active || radio.go {
-                if mt7922_receiver_listening().await {
-                    return Err("An AirDrop receiver is already running outside this toggle. Mochi will not overwrite an unknown radio session.".into());
-                }
-                // No receiver owns this radio, so it is a failed prior session,
-                // not another person's active transfer. Clean it before the new
-                // toggle-created session begins.
-                mt7922_stop_radio_helpers().await?;
-            }
-            let check = Command::new("sudo")
-                .args(["-n", "/usr/local/bin/airdrop-helper", "status"])
-                .output()
-                .await
-                .map_err(|e| format!("Could not check the AirDrop radio helper: {e}"))?;
-            let radio: serde_json::Value = serde_json::from_slice(&check.stdout)
-                .map_err(|_| "Could not read the AirDrop radio state.".to_string())?;
-            let channel = radio["chan"].as_u64().unwrap_or(0);
-            if radio["assoc"] != true || !(36..=177).contains(&channel) {
-                return Err("Connect to 5 GHz Wi-Fi before turning on this experimental AirDrop mode; Mochi will not switch networks for you.".into());
-            }
-            // Keep the receiver in its own user service. A Mochi UI restart
-            // must not interrupt a large transfer or silently turn off the
-            // radio; logout still stops the user service and its helpers.
-            let mut receiver = Command::new("systemd-run");
-            receiver.args([
-                "--user",
-                "--collect",
-                "--quiet",
-                "--unit=mochi-airdrop",
-                "--service-type=exec",
-                "--property=PartOf=graphical-session.target",
-                "--property=TimeoutStopSec=30s",
-                "--setenv=AIRDROP_MODE=shared",
-                "--setenv=AIRDROP_ALWAYS=1",
-                "--setenv=AIRDROP_DUALCHAN=1",
-                // The iPhone only notices unsolicited mDNS announcements when
-                // the two radios happen to share an AWDL slot. A short repeat
-                // interval improves first appearance without restarting the
-                // HTTPS listener or the AirDrop radio.
-                "--setenv=AIRDROP_REANNOUNCE=2",
-                // The observed 80 MB upload stopped after OpenDrop's 8-second
-                // adaptive floor. That might have been a sender abort, but a
-                // longer radio pause should not be mistaken for completion.
-                "--setenv=AIRDROP_STALL_FLOOR=30",
-                "--setenv=AIRDROP_STALL_TIMEOUT=60",
-                "--setenv=AIRDROP_UPLOAD_IDLE_TIMEOUT=300",
-            ]);
-            receiver.arg(format!("--setenv=AIRDROP_NAME={name}"));
-            if let Some(path) = directory {
-                receiver.arg(format!("--setenv=RECV_DIR={}", path.display()));
-            }
-            if let Ok(exe) = std::env::current_exe() {
-                let confirm = exe.with_file_name("mochi-airdrop-confirm");
-                if confirm.is_file() {
-                    receiver.arg(format!("--setenv=AIRDROP_CONFIRM={}", confirm.display()));
-                }
-            }
-            // The daemon takes the same lock itself. If another session wins
-            // this handoff, it must not be torn down by our failure cleanup.
-            drop(idle_guard);
-            let output = tokio::time::timeout(
-                Duration::from_secs(8),
-                receiver.arg(daemon).arg("run").kill_on_drop(true).output(),
-            )
-            .await
-            .map_err(|_| "The AirDrop user service did not respond in time.".to_string())?
-            .map_err(|e| format!("Could not launch the AirDrop user service: {e}"))?;
-            if !output.status.success() {
-                let detail = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("Could not start the AirDrop user service: {}", detail.trim()));
-            }
-            STARTED_BY_MOCHI.store(true, Ordering::Relaxed);
-            if let Err(err) = wait_for_mt7922_session(true, 10).await {
-                let _ = stop_mt7922_service().await;
-                if let Ok(_idle_guard) = lock_idle_receiver() {
-                    let _ = mt7922_stop_radio_helpers().await;
-                }
-                STARTED_BY_MOCHI.store(false, Ordering::Relaxed);
-                return Err(err);
-            }
+    async fn mt7922_stop() -> Result<(), String> {
+        // Do not return immediately when systemd cannot reap the daemon.
+        // The logs showed exactly this failure: systemd timed out, then
+        // left airdrop-go-host/airdrop-owl/helper children behind. Always
+        // run privileged radio cleanup and verify the card is clear.
+        let (ok, output) = if mt7922_service_running().await {
+            // Service ownership survives a removed/non-executable daemon.
+            let _ = stop_mt7922_service().await;
+            (true, String::new())
         } else {
-            let (ok, output) = if mt7922_service_running().await {
-                // Service ownership survives a removed/non-executable daemon.
-                stop_mt7922_service().await?;
-                (true, String::new())
-            } else {
-                run_mt7922(&["stop"], 10).await?
-            };
-            // "not running" is harmless here: it means the process already
-            // died and only its helpers may remain, which we clean next.
-            if !ok && !output.contains("not running") {
-                return Err(if output.is_empty() {
-                    "Could not stop the AirDrop receiver.".into()
-                } else {
-                    output
-                });
-            }
-            let _idle_guard = lock_idle_receiver()?;
-            mt7922_stop_radio_helpers().await?;
-            wait_for_mt7922_session(false, 8).await?;
-            STARTED_BY_MOCHI.store(false, Ordering::Relaxed);
-            if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
-                let _ = std::fs::remove_file(
-                    PathBuf::from(runtime).join("mochi-airdrop/transfer.json"),
-                );
-            }
-        }
-        let status = if mt7922_daemon().is_some() { mt7922_status().await? } else {
-            Status { installed: false, receiving: false, visible: false,
-                message: Some("AirDrop stopped. Reinstall the missing MT7922 backend before starting it again.".into()),
-                ..Status::default() }
+            run_mt7922(&["stop"], 10).await?
         };
-        if enabled && !status.receiving {
-            return Err(status
-                .message
-                .unwrap_or_else(|| "The MT7922 AirDrop receiver did not start.".into()));
+        // "not running" is harmless here: it means the process already
+        // died and only its helpers may remain, which we clean next.
+        if !ok && !output.contains("not running") {
+            return Err(if output.is_empty() {
+                "Could not stop the AirDrop receiver.".into()
+            } else {
+                output
+            });
         }
-        Ok(status)
+        let _idle_guard = lock_idle_receiver()?;
+        let cleanup_error = mt7922_stop_radio_helpers().await.err();
+        let stopped_error = wait_for_mt7922_stop(20).await.err();
+        // A systemd timeout is recoverable when the privileged teardown
+        // and the final radio-state check both succeed; report success so
+        // the UI does not leave AirDrop looking enabled after Wi-Fi has
+        // actually been restored.
+        if let Some(err) = cleanup_error.or(stopped_error) {
+            return Err(format!("AirDrop cleanup failed; Wi-Fi was not released: {err}"));
+        }
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let _ = std::fs::remove_file(PathBuf::from(runtime).join("mochi-airdrop/transfer.json"));
+        }
+        LEGACY_ACTIVE.store(false, Ordering::Relaxed);
+        Ok(())
     }
 
     fn mt7922_report() -> Option<PathBuf> {
@@ -1358,7 +1385,7 @@ mod linux {
         if !enabled { return Ok(discovery()); }
         if SENDING.load(Ordering::SeqCst) { return Err("Finish the current send before finding devices again.".into()); }
         let operation = operations().lock().unwrap().register()?;
-        if mt7922_daemon().is_none() {
+        if !operation.run(legacy_active()).await? || mt7922_daemon().is_none() {
             return Ok(discovery());
         }
         if !operation.run(mt7922_status()).await??.visible { return Err("Turn on AirDrop before finding devices.".into()); }
@@ -1759,18 +1786,25 @@ mod linux {
     }
 
     pub async fn status() -> Result<Status, String> {
-        if mt7922_daemon().is_some() {
-            return mt7922_status().await;
+        if legacy_active().await {
+            let mut state = if mt7922_daemon().is_some() {
+                mt7922_status().await.unwrap_or_default()
+            } else {
+                Status::default()
+            };
+            // The switch must offer Turn off even during legacy startup
+            // or after the old receiver loses its listener.
+            state.receiving = true;
+            state.installed = true;
+            return Ok(state);
         }
-        if mt7922_service_running().await {
-            let active = mt7922_radio_active().await.unwrap_or(false) && mt7922_receiver_listening().await;
-            return Ok(Status { installed: true, receiving: active, visible: active,
-                message: Some("The MT7922 backend is missing, but its service is still running. Turn AirDrop off, then reinstall the backend.".into()),
-                ..Status::default() });
+        if use_builtin_airdrop() {
+            let radio = mt7922_radio_state().await.ok();
+            return Ok(mt7922_idle_status(radio.as_ref(), mt7922_guard_notice()));
         }
-        if executable().is_none() {
+        if executable().is_none() || !owly_installed() {
             return Ok(Status {
-                message: Some(SETUP.into()),
+                message: Some("AirDrop radio setup required.".into()),
                 ..Status::default()
             });
         }
@@ -1788,9 +1822,8 @@ mod linux {
             remaining: raw.remaining,
             directory: raw.dir,
             can_send_nearby: false,
-            message: if !raw.receiving {
-                wifi_disconnect_risk()
-            } else if raw.visible != Some(true) {
+            start_blocked: false,
+            message: if raw.receiving && raw.visible != Some(true) {
                 Some(raw.reason.unwrap_or_else(|| "The receiver is running, but the AirDrop radio is not visible. Run omdrop doctor.".into()))
             } else {
                 None
@@ -1817,21 +1850,24 @@ mod linux {
     }
 
     async fn set_locked(enabled: bool, name: &str, directory: &str) -> Result<Status, String> {
-        if mt7922_daemon().is_some() || (!enabled && mt7922_service_running().await) {
-            return mt7922_set(enabled, name, directory).await;
+        if legacy_active().await {
+            if enabled { return status().await; }
+            mt7922_stop().await?;
+            return status().await;
         }
-        if enabled && (name.trim() != "Mochi" || !directory.is_empty()) {
-            return Err(
-                "Custom AirDrop name and save folder currently require the MT7922 backend.".into(),
-            );
+        if use_builtin_airdrop() {
+            return if enabled { mt7922_start(name, directory).await } else { status().await };
         }
         if executable().is_none() {
             return Err(SETUP.into());
         }
         if enabled {
-            let _ = preferences(name, directory)?;
-            if let Some(reason) = wifi_disconnect_risk() {
-                return Err(reason);
+            let (name, directory) = preferences(name, directory)?;
+            let current = status().await?;
+            if current.receiving { return Ok(current); }
+            check_owly_radio().await?;
+            if std::path::Path::new("/sys/class/net/awdl0").exists() {
+                return Err("An existing AirDrop session still owns awdl0. Stop it before turning AirDrop on.".into());
             }
             let (ok, diagnosis) = run(&["doctor", "--json"], 12).await?;
             if !ok {
@@ -1853,30 +1889,47 @@ mod linux {
                     return Err(problems.join(" "));
                 }
             }
+            // Carry explicit Mochi settings over to Omdrop. Leave its own
+            // configured defaults intact when no override was chosen.
+            if name != "Mochi" {
+                let (ok, message) = run(&["name", &name], 8).await?;
+                if !ok { return Err(message); }
+            }
+            if let Some(directory) = directory {
+                let directory = directory.to_str().ok_or("The AirDrop save folder is not valid UTF-8.")?;
+                let (ok, message) = run(&["dir", directory], 8).await?;
+                if !ok { return Err(message); }
+            }
+            check_owly_radio().await?;
         }
-        let (ok, message) = if enabled {
-            run(&["on", "10m"], 35).await?
-        } else {
-            run(&["off"], 15).await?
-        };
-        if !ok {
-            return Err(message);
+        if !enabled {
+            let (ok, message) = run(&["off"], 15).await?;
+            if !ok { return Err(message); }
+            STARTED_BY_MOCHI.store(false, Ordering::Relaxed);
+            return status().await;
         }
-        STARTED_BY_MOCHI.store(enabled, Ordering::Relaxed);
-        let result = status().await?;
-        if enabled && !result.receiving {
-            return Err("Omdrop did not start receiving. Run omdrop doctor.".into());
+        let result = async {
+            let (ok, message) = run(&["on", "10m"], 35).await?;
+            if !ok { return Err(message); }
+            let state = status().await?;
+            if !state.visible {
+                return Err(state.message.unwrap_or_else(|| "Omdrop did not become visible. Run omdrop doctor.".into()));
+            }
+            Ok(state)
+        }.await;
+        if result.is_err() {
+            // The receiver can start before the radio fails. Close the
+            // attempted window so it does not retain the dedicated radio.
+            let _ = run(&["off"], 15).await;
         }
-        Ok(result)
+        STARTED_BY_MOCHI.store(result.is_ok(), Ordering::Relaxed);
+        result
     }
 
     pub async fn stop_if_owned() {
         let _ = discovery_set(false).await;
         // The MT7922 receiver is now its own user service. Only the explicit
         // AirDrop toggle may stop it; closing or restarting Mochi does not.
-        if mt7922_daemon().is_some() || mt7922_service_running().await {
-            return;
-        }
         if STARTED_BY_MOCHI.load(Ordering::Relaxed) {
             let _ = set(false, "Mochi", "").await;
         }
@@ -1884,7 +1937,7 @@ mod linux {
 
     pub async fn peers(named: bool) -> Result<Vec<Peer>, String> {
         let operation = operations().lock().unwrap().register()?;
-        if mt7922_daemon().is_some() {
+        if operation.run(legacy_active()).await? && mt7922_daemon().is_some() {
             if named {
                 return scan_mt7922_peers(&operation).await;
             }
@@ -1942,7 +1995,7 @@ mod linux {
 
     async fn send_inner(mac: String) -> Result<String, String> {
         let operation = operations().lock().unwrap().register()?;
-        if mt7922_daemon().is_some() {
+        if operation.run(legacy_active()).await? && mt7922_daemon().is_some() {
             if mac.len() != 12 || !mac.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return Err("Select a named AirDrop device from a fresh scan.".into());
             }
@@ -1958,7 +2011,6 @@ mod linux {
                         .into(),
                 );
             }
-            mt7922_ready()?;
             let opendrop = crate::platform::local_dir().join("owl/.venv-opendrop/bin/opendrop");
             if !opendrop.is_file() { return Err("The AirDrop sender is missing. Reinstall the MT7922 backend.".into()); }
             if !crate::platform::local_dir().join("bin/mochi-airdrop-send").is_file() {
@@ -2031,7 +2083,7 @@ mod linux {
 
     async fn run_operation(args: &[&str], seconds: u64, operation: &Operation) -> Result<(bool, String), String> {
         let exe = executable().ok_or(SETUP)?;
-        let output = operation_output(Command::new(exe).args(args), operation, Some(Duration::from_secs(seconds))).await?;
+        let output = operation_output(omdrop_command(exe).args(args), operation, Some(Duration::from_secs(seconds))).await?;
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         Ok((output.status.success(), if stdout.is_empty() { stderr } else { stdout }))
@@ -2417,12 +2469,12 @@ mod linux {
             let executable = std::path::Path::new("/custom/data/mochi/owl/.venv-opendrop/bin/opendrop");
             let sockets = "LISTEN 0 5 [::]:8771 [::]:* users:((\"python3\",pid=12345,fd=3))";
             std::fs::write(worker.join("cmdline"), b"python3\0-m\0http.server\08771\0").unwrap();
-            assert!(!super::receiver_socket_owned(sockets, &root, executable));
+            assert_eq!(super::receiver_socket_process(sockets, &root, executable), None);
             std::fs::write(worker.join("cmdline"), format!("python3\0{}\0receive\0", executable.display())).unwrap();
-            assert!(super::receiver_socket_owned(sockets, &root, executable));
+            assert_eq!(super::receiver_socket_process(sockets, &root, executable), Some(12345));
             std::fs::write(worker.join("cmdline"), format!("python3\0{}\0find\0", executable.display())).unwrap();
-            assert!(!super::receiver_socket_owned(sockets, &root, executable));
-            assert!(!super::receiver_socket_owned("LISTEN 0 5 [::]:8771 [::]:*", &root, executable));
+            assert_eq!(super::receiver_socket_process(sockets, &root, executable), None);
+            assert_eq!(super::receiver_socket_process("LISTEN 0 5 [::]:8771 [::]:*", &root, executable), None);
             std::fs::remove_dir_all(root).unwrap();
         }
 
@@ -2538,10 +2590,16 @@ mod linux {
         fn radio_state_requires_every_component_of_the_shared_stack() {
             let state: super::Mt7922RadioState =
                 serde_json::from_str(r#"{"mon":true,"active":true,"go":true}"#).unwrap();
-            assert!(state.mon && state.active && state.go);
+            assert!(super::mt7922_radio_is_up(&state));
             let state: super::Mt7922RadioState =
                 serde_json::from_str(r#"{"mon":false,"active":false,"go":false}"#).unwrap();
-            assert!(!(state.mon && state.active && state.go));
+            assert!(!super::mt7922_radio_is_up(&state));
+            let dual_channel: super::Mt7922RadioState =
+                serde_json::from_str(r#"{"mon":true,"active":false,"go":true}"#).unwrap();
+            assert!(super::mt7922_radio_is_up(&dual_channel));
+            let shared_without_active_monitor: super::Mt7922RadioState =
+                serde_json::from_str(r#"{"mon":true,"active":false,"go":false}"#).unwrap();
+            assert!(super::mt7922_radio_is_up(&shared_without_active_monitor));
         }
 
         #[test]
@@ -2588,20 +2646,91 @@ mod linux {
         }
 
         #[test]
-        fn connected_mt7922_on_this_host_is_protected() {
-            let path = std::path::Path::new("/sys/class/net/wlan0");
-            let driver = std::fs::canonicalize(path.join("device/driver")).ok();
-            let connected =
-                std::fs::read_to_string(path.join("carrier")).is_ok_and(|s| s.trim() == "1");
-            if driver
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .is_some_and(|n| n == "mt7921e")
-                && connected
-                && !std::path::Path::new("/etc/omdrop/infra-iface").exists()
-            {
-                assert!(super::wifi_disconnect_risk().is_some());
+        fn mt7922_blocks_24ghz_and_passes_5ghz_station_channels_to_the_guard() {
+            let mut radio = super::Mt7922RadioState {
+                mon: false, active: false, go: false, assoc: true, chan: None,
+            };
+            for channel in 1..=14 {
+                radio.chan = Some(channel);
+                let idle = super::mt7922_idle_status(Some(&radio), Some(super::MT7922_WIFI_STOP));
+                assert!(idle.installed && idle.start_blocked && !idle.receiving);
+                assert_eq!(idle.message.as_deref(), Some("AirDrop not available on 2.4 GHz Wi‑Fi"));
+                assert_eq!(super::mt7922_station_channel(true, radio.chan), Err(idle.message.unwrap()));
             }
+            for channel in [36, 40, 44, 48, 52, 100, 144, 149, 157, 165, 177] {
+                radio.chan = Some(channel);
+                let idle = super::mt7922_idle_status(Some(&radio), None);
+                assert!(!idle.start_blocked && idle.message.is_none());
+                assert_eq!(super::mt7922_station_channel(true, radio.chan), Ok(channel));
+            }
+            radio.assoc = false;
+            radio.chan = Some(6);
+            assert!(!super::mt7922_idle_status(Some(&radio), None).start_blocked);
+            assert!(!super::mt7922_idle_status(None, None).start_blocked);
+            assert!(super::mt7922_station_channel(false, radio.chan).is_err());
+            assert!(super::mt7922_station_channel(true, None).is_err());
+            assert!(super::mt7922_station_channel(true, Some(233)).is_err());
+        }
+
+        #[test]
+        fn owly_protects_the_entire_connected_radio() {
+            use std::{fs, os::unix::fs::symlink};
+            let root = fixture_root("owly-radio");
+            let net = root.join("net");
+            for phy in ["phy0", "phy1"] {
+                fs::create_dir(root.join(phy)).unwrap();
+            }
+            for (name, phy, carrier) in [
+                ("wifi", "phy0", "1"), ("alias", "phy0", "0"), ("dedicated", "phy1", "0"),
+            ] {
+                let path = net.join(name);
+                fs::create_dir_all(&path).unwrap();
+                symlink(root.join(phy), path.join("phy80211")).unwrap();
+                fs::write(path.join("carrier"), carrier).unwrap();
+            }
+            let mut report = serde_json::json!({
+                "station": "alias", "mode": "exclusive", "driver": "iwlwifi",
+                "card": {"phy": "phy0", "go_beside_station": true}
+            });
+            assert!(super::owly_wifi_safety(&report, &net).unwrap_err().contains("disconnecting"));
+            report["station"] = "dedicated".into();
+            assert!(super::owly_wifi_safety(&report, &net).is_err());
+            report["card"]["phy"] = "phy1".into();
+            assert!(super::owly_wifi_safety(&report, &net).is_ok());
+            report["driver"] = "mt76x2u".into();
+            report["mode"] = "active-monitor".into();
+            assert!(super::owly_wifi_safety(&report, &net).is_ok());
+            fs::write(net.join("dedicated/carrier"), "unknown").unwrap();
+            assert!(super::owly_wifi_safety(&report, &net).is_err());
+            fs::write(net.join("dedicated/flags"), "0x0").unwrap();
+            assert!(super::owly_wifi_safety(&report, &net).is_ok());
+            report["mode"] = "shared".into();
+            assert!(super::owly_wifi_safety(&report, &net).is_err());
+
+            let device = net.join("wifi/device");
+            fs::create_dir_all(device.join("iwlwifi")).unwrap();
+            symlink(device.join("iwlwifi"), device.join("driver")).unwrap();
+            fs::write(device.join("vendor"), "0x8086\n").unwrap();
+            fs::write(device.join("device"), "0x51f0\n").unwrap();
+            assert!(!super::has_mt7922(&net));
+            let mut report = serde_json::json!({
+                "station": "wifi", "mode": "concurrent", "driver": "iwlwifi",
+                "device": "8086:51f0", "status": "tested",
+                "card": {"phy": "phy0", "go_beside_station": true}
+            });
+            assert!(super::owly_wifi_safety(&report, &net).is_ok());
+            report["mode"] = "exclusive".into();
+            assert!(super::owly_wifi_safety(&report, &net).is_err());
+            report["mode"] = "concurrent".into();
+            fs::write(device.join("device"), "0x51f1\n").unwrap();
+            assert!(super::owly_wifi_safety(&report, &net).is_err());
+            fs::create_dir(device.join("mt7921e")).unwrap();
+            fs::remove_file(device.join("driver")).unwrap();
+            symlink(device.join("mt7921e"), device.join("driver")).unwrap();
+            fs::write(device.join("vendor"), "0x14c3\n").unwrap();
+            fs::write(device.join("device"), "0x0616\n").unwrap();
+            assert!(super::has_mt7922(&net));
+            fs::remove_dir_all(root).unwrap();
         }
     }
 }
@@ -2691,10 +2820,12 @@ mod tests {
             remaining: Some(582),
             directory: Some("/home/user/Downloads".into()),
             can_send_nearby: false,
+            start_blocked: true,
             message: None,
         };
         let json = serde_json::to_value(status).unwrap();
         assert_eq!(json["receiving"], true);
+        assert_eq!(json["startBlocked"], true);
         assert_eq!(json["directory"], "/home/user/Downloads");
         let peers: Vec<Peer> =
             serde_json::from_str(r#"[{"mac":"02:11:22:33:44:55","name":"iPhone","rssi":-55}]"#)

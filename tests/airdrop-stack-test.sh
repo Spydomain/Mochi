@@ -10,6 +10,25 @@ trap 'rm -rf -- "$tmp"' EXIT
 script="$repo/windows/scripts/install-airdrop-mt7922.sh"
 patches="$repo/windows/airdrop/patches"
 
+# Exercise the same parser the guard uses, with real iw-style output. Channel
+# 40 is the station channel; the radio can use 44 without moving the station.
+(
+  source <(sed -n '/^select_airdrop_channel() {$/,/^}$/p' "$repo/windows/scripts/mochi-airdrop-guard.sh")
+  channels=$'* 5180.0 MHz [36] (22.0 dBm)\n* 5220.0 MHz [44] (22.0 dBm)\n* 5745.0 MHz [149] (22.0 dBm)'
+  [[ $(select_airdrop_channel 5180 <<< "$channels") == 36 ]]
+  [[ $(select_airdrop_channel 5200 <<< "$channels") == 44 ]]
+  [[ $(select_airdrop_channel 5240 <<< "$channels") == 44 ]]
+  [[ $(select_airdrop_channel 5280 <<< "$channels") == 44 ]]
+  [[ $(select_airdrop_channel 5500 <<< "$channels") == 149 ]]
+  [[ $(select_airdrop_channel 5785 <<< "$channels") == 149 ]]
+  restricted=$'* 5180.0 MHz [36] (disabled)\n* 5220.0 MHz [44] (22.0 dBm) (no IR)\n* 5745.0 MHz [149] (22.0 dBm)\n* 6695.0 MHz [149] (22.0 dBm)'
+  [[ $(select_airdrop_channel 5200 <<< "$restricted") == 149 ]]
+  if select_airdrop_channel 5200 <<< $'* 5220.0 MHz [44] (no IR)\n* 6695.0 MHz [149] (22.0 dBm)'; then
+    printf 'An unavailable AirDrop channel was selected.\n' >&2
+    exit 1
+  fi
+)
+
 MOCHI_AIRDROP_SYSFS="$tmp/empty" bash "$script" --check > "$tmp/unsupported.log"
 grep -q 'skipped' "$tmp/unsupported.log"
 mkdir -p "$tmp/net/wlan0/device" "$tmp/drivers/mt7921e"
@@ -46,6 +65,16 @@ git -C "$tmp/owl" apply --check "$patches/owl-discovery-upgrade-v1.patch"
 git -C "$tmp/owl" apply "$patches/owl-discovery-upgrade-v1.patch"
 git -C "$tmp/owl" diff --binary | cmp - "$patches/owl-local.patch"
 # Installed trees upgrade only through reviewed, exact patch deltas.
+git -C "$tmp/airdrop-mt7921" apply --reverse "$patches/airdrop-mt7921-upgrade-v5.patch"
+[[ "$(git -C "$tmp/airdrop-mt7921" diff --binary | sha256sum | cut -d' ' -f1)" == 31ba47184cd76505cd2bd2853cbc22ff4493cd0d32d423cbb260ee63e8cb1665 ]]
+git -C "$tmp/airdrop-mt7921" apply --reverse "$patches/airdrop-mt7921-upgrade-v4-local.patch"
+[[ "$(git -C "$tmp/airdrop-mt7921" diff --binary | sha256sum | cut -d' ' -f1)" == 06d9fab8f3626923164030a6f011e3c939432241921ff9cf8f4818463354782d ]]
+git -C "$tmp/airdrop-mt7921" apply "$patches/airdrop-mt7921-upgrade-v4-local.patch"
+git -C "$tmp/airdrop-mt7921" apply "$patches/airdrop-mt7921-upgrade-v5.patch"
+git -C "$tmp/airdrop-mt7921" diff --binary | cmp - "$patches/airdrop-mt7921-local.patch"
+git -C "$tmp/airdrop-mt7921" apply --reverse "$patches/airdrop-mt7921-upgrade-v5.patch"
+git -C "$tmp/airdrop-mt7921" apply --reverse "$patches/airdrop-mt7921-upgrade-v4.patch"
+[[ "$(git -C "$tmp/airdrop-mt7921" diff --binary | sha256sum | cut -d' ' -f1)" == 634aa6736b81b4f92f25811972d64bc3420469e5cfa91e58b8d638afc1e033e8 ]]
 git -C "$tmp/airdrop-mt7921" apply --reverse "$patches/airdrop-mt7921-upgrade-v3.patch"
 [[ "$(git -C "$tmp/airdrop-mt7921" diff --binary | sha256sum | cut -d' ' -f1)" == 2231458af413e217047833006f7fac449dc67e26f9fbe0cfedc8f92bf7005c03 ]]
 git -C "$tmp/airdrop-mt7921" apply --reverse "$patches/airdrop-mt7921-upgrade-v2.patch"
@@ -58,7 +87,52 @@ git -C "$tmp/airdrop-mt7921" apply --check "$patches/airdrop-mt7921-upgrade-v2.p
 git -C "$tmp/airdrop-mt7921" apply "$patches/airdrop-mt7921-upgrade-v2.patch"
 git -C "$tmp/airdrop-mt7921" apply --check "$patches/airdrop-mt7921-upgrade-v3.patch"
 git -C "$tmp/airdrop-mt7921" apply "$patches/airdrop-mt7921-upgrade-v3.patch"
+git -C "$tmp/airdrop-mt7921" apply --check "$patches/airdrop-mt7921-upgrade-v4.patch"
+git -C "$tmp/airdrop-mt7921" apply "$patches/airdrop-mt7921-upgrade-v4.patch"
+git -C "$tmp/airdrop-mt7921" apply "$patches/airdrop-mt7921-upgrade-v5.patch"
 git -C "$tmp/airdrop-mt7921" diff --binary | cmp - "$patches/airdrop-mt7921-local.patch"
+# Exercise shared bring-up without changing any real interfaces.
+(
+  set +x
+  source <(sed -n '/^stack_up() {$/,/^}$/p' "$tmp/airdrop-mt7921/daemon/airdropd")
+  XDG_CONFIG_HOME="$tmp"
+  HELPER=mock-helper DUALCHAN=0 EXCL=0 SHARED_CH6=0 channel=36
+  log() { :; }
+  head() { printf 'intersect\n'; }
+  sudo() {
+    [[ "$1 $2" == '-n mock-helper' ]] || return 1
+    case "$3" in
+      up) printf '{"active":%s,"chan":%s}\n' "$active" "$channel" ;;
+      owl-start) [[ "$4" == "$channel" && "$5" == "$expected" ]] ;;
+      *) return 1 ;;
+    esac
+  }
+  ip() {
+    case "$*" in
+      '-o link show dev mon1 up') if [[ "$monitor_up" == yes ]]; then printf 'mon1 is up\n'; fi ;;
+      '-6 addr show dev awdl0 scope link') printf 'inet6 fe80::1\n' ;;
+      *) return 1 ;;
+    esac
+  }
+  active=true monitor_up=yes expected=mon1
+  stack_up
+  [[ "$BUILT_ACKVIF" == "$expected" ]]
+  active=true monitor_up=no expected=mon0
+  stack_up
+  [[ "$BUILT_ACKVIF" == "$expected" ]]
+  active=false monitor_up=no expected=mon0
+  stack_up
+  [[ "$BUILT_ACKVIF" == "$expected" ]]
+  SHARED_CH6=1 channel=6 active=true monitor_up=yes expected=mon1
+  stack_up
+  [[ "$BUILT_CHAN" == 6 && "$BUILT_ACKVIF" == mon1 ]]
+  set_state() { [[ "$1" == error ]]; }
+  monitor_up=no
+  failure=0
+  stack_up || failure=$?
+  [[ "$failure" == 2 ]]
+)
+printf 'Shared radio uses the active ACK monitor when available.\n'
 # Exercise owl-start without hardware or root. Only awdl0 may get a short queue;
 # a queue configuration failure must not be reported as a successful radio.
 python3 "$repo/tests/airdrop-tap-queue-test.py" "$tmp/airdrop-mt7921/daemon/airdrop-helper"

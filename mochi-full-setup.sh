@@ -41,7 +41,7 @@ OLD_AUTOSTART_FILE="$CONFIG_HOME/autostart/coucou.desktop"
 OLD_APP_SERVICE="coucou-app.service"
 OLD_CLEANUP_TIMER="coucou-opencode-cleanup.timer"
 NO_LAUNCH=0
-NO_AIRDROP=0
+NO_AIRDROP=1
 CHECK_ONLY=0
 CHECK_MISSING=0
 NODE_VERSION="v24.21.0"
@@ -52,9 +52,10 @@ for arg in "$@"; do
   case "$arg" in
     --no-launch) NO_LAUNCH=1 ;;
     --no-airdrop) NO_AIRDROP=1 ;;
+    --legacy-airdrop) NO_AIRDROP=0 ;;
     --check) CHECK_ONLY=1 ;;
     --build) ;; # Older quickstart entry point accepted this; setup always builds.
-    *) printf 'Unknown option: %s\nUsage: %s [--check] [--no-launch] [--no-airdrop] [--build]\n' "$arg" "$0" >&2; exit 2 ;;
+    *) printf 'Unknown option: %s\nUsage: %s [--check] [--no-launch] [--no-airdrop|--legacy-airdrop] [--build]\n' "$arg" "$0" >&2; exit 2 ;;
   esac
 done
 
@@ -196,7 +197,7 @@ install_system_dependencies() {
   # provision the experimental receiver on an unrelated network adapter.
   if (( !NO_AIRDROP )) && has_mt7922; then
     case "$PACKAGE_MANAGER" in
-      pacman) packages+=(cmake python-pip python-dbus python-gobject iw tcpdump libpcap libnl libarchive networkmanager bluez patch sudo) ;;
+      pacman) packages+=(cmake python-pip python-dbus python-gobject iw tcpdump libpcap libnl libarchive libev networkmanager bluez patch sudo) ;;
       apt-get) packages+=(cmake python3-venv python3-pip python3-dbus python3-gi gir1.2-gtk-3.0 iw tcpdump libpcap-dev libnl-3-dev libnl-genl-3-dev libarchive-dev network-manager bluez patch sudo) ;;
       dnf) packages+=(cmake python3-pip python3-dbus python3-gobject iw tcpdump libpcap-devel libnl3-devel libarchive-devel NetworkManager bluez patch sudo) ;;
       zypper) packages+=(cmake python3-pip python3-dbus-python python3-gobject typelib-1_0-Gtk-3_0 iw tcpdump libpcap-devel libnl3-devel libarchive-devel NetworkManager bluez patch sudo) ;;
@@ -240,7 +241,12 @@ ensure_rust() {
     rm -f -- "$installer_file"
     export PATH="$HOME/.cargo/bin:$PATH"
   fi
-  rustup toolchain install stable --profile minimal --no-self-update
+  # Avoid re-running rustup's installer when the stable toolchain is already
+  # present. Some distro rustup builds abort while probing for updates even
+  # though the installed toolchain is usable.
+  if ! rustup toolchain list 2>/dev/null | awk '$1 ~ /^stable-/ || $1 == "stable" { found=1 } END { exit !found }'; then
+    rustup toolchain install stable --profile minimal --no-self-update
+  fi
   export RUSTUP_TOOLCHAIN=stable
   # Some distributions put an incompatible system rustc before rustup on PATH.
   local stable_rustc
@@ -278,7 +284,7 @@ build_app() {
 
 install_airdrop() {
   if ((NO_AIRDROP)); then
-    log 'MT7922 backend skipped (--no-airdrop).'
+    log 'Legacy MT7922 radio provisioning skipped. For AirDrop, see the Owly and Omdrop setup in README.md.'
     return
   fi
   if ! has_mt7922; then

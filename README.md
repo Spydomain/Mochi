@@ -1,6 +1,6 @@
 # Mochi
 
-Mochi is a Linux-first, Dynamic Island-style desktop companion built with Tauri, Rust, and TypeScript. Its compact top-edge capsule brings OpenCode and coding-agent activity, MPRIS media controls, battery status, time, and weather together without taking over your desktop. On supported MediaTek MT7922 hardware, an experimental AirDrop/AWDL receiver can accept iPhone transfers with explicit consent. The repository also contains Windows and Apple-platform source.
+Mochi is a Linux-first, Dynamic Island-style desktop companion built with Tauri, Rust, and TypeScript. Its compact top-edge capsule brings OpenCode and coding-agent activity, MPRIS media controls, battery status, time, and weather together without taking over your desktop. On Linux, an optional AirDrop backend exchanges files with nearby iPhones on supported hardware. The repository also contains Windows and Apple-platform source.
 
 [Watch the inline demo](#screenshots-and-video) · [Open the MP4](docs/media/mochi-demo.mp4)
 
@@ -46,7 +46,7 @@ The recorded iPhone → Mochi test received a 76.44 MB video. The receiver verif
 
 ## Install on Linux
 
-The setup script supports Arch-family, Debian/Ubuntu-family, Fedora-family, and openSUSE-family desktops with the required WebKitGTK 4.1 packages. It targets x86_64 and aarch64; immutable/OSTree hosts and distributions without the required packages need a manual setup. Run it as your desktop user, not with `sudo`. It asks for `sudo` when system packages or MT7922 radio helpers need installing. On a supported MT7922, setup also installs the pinned AirDrop backend in the same run; use `--no-airdrop` to opt out.
+The setup script supports Arch-family, Debian/Ubuntu-family, Fedora-family, and openSUSE-family desktops with the required WebKitGTK 4.1 packages. It targets x86_64 and aarch64. Immutable/OSTree hosts and distributions without the required packages need a manual setup. Run it as your desktop user. It asks for `sudo` when system packages need installing. For AirDrop, follow the [Owly and Omdrop setup](#other-linux-wi-fi-adapters-omdrop) separately.
 
 ```bash
 git clone https://github.com/Spydomain/Mochi.git
@@ -61,7 +61,7 @@ Setup installs the required distro packages, Node.js 24 LTS locally if the exist
 | --- | --- |
 | `--check` | Inspect the environment without installing or launching. A nonzero exit can indicate missing prerequisites. |
 | `--no-launch` | Install and configure autostart without immediately launching Mochi. |
-| `--no-airdrop` | Skip optional MT7922 radio provisioning; the desktop app still installs. |
+| `--no-airdrop` | Skip legacy MT7922 radio provisioning. This is the default. |
 
 On Niri, setup enables a user `systemd` service for graphical login. On other desktops it writes an XDG autostart entry. It also configures a daily timer—or a login-time fallback without user `systemd`—to remove **Mochi chat sessions** older than 30 days without deleting other OpenCode work. Setup keeps your local Git checkout and existing preferences, while setting autostart, hover opening, English, and OpenCode as its defaults. It does not reset or pull the repository. Use `./mochi-full-setup.sh --no-launch` if you want to install without starting the app immediately.
 
@@ -71,11 +71,7 @@ On Niri, setup enables a user `systemd` service for graphical login. On other de
 ./update-mochi.sh
 ```
 
-The updater checks this repository's default branch. It leaves an up-to-date, complete installation unchanged, fast-forwards a clean checkout when a new commit exists, and rebuilds through the same setup script. If a previous installation stopped partway through or its relay, cleanup script, AirDrop file chooser/consent hook, or supported MT7922 backend is missing or outdated, it retries setup. Setup also checks for an outgoing AirDrop sender or file chooser before replacing/restarting the app; finish that workflow before retrying. A verified, running AirDrop receiver stays up while the app updates; if its backend needs replacing, finish the transfer and turn AirDrop off before retrying instead of updating a live radio. It refuses to overwrite local edits or merge divergent histories; commit or stash your changes first.
-
-Updates preserve setup's `--no-airdrop` choice; they do not silently install
-the experimental radio backend. To opt back in on supported hardware, rerun
-`./mochi-full-setup.sh` without that option.
+The updater checks this repository's default branch. It leaves an up-to-date, complete installation unchanged, fast-forwards a clean checkout when a new commit exists, and rebuilds through the same setup script. If a previous installation stopped partway through or its app helpers are missing or outdated, it retries setup. Finish any outgoing AirDrop send or file selection before updating so setup can safely restart the app. Updates skip legacy radio provisioning. The updater refuses to overwrite local edits or merge divergent histories.
 
 ### Uninstall
 
@@ -170,64 +166,27 @@ With live weather enabled, Mochi sends the selected coordinates to Open-Meteo fo
 
 ## AirDrop-style sharing on Linux
 
-Mochi's **AirDrop** switch beside Codex controls an AWDL/AirDrop backend, not ordinary Bluetooth file transfer. Setup installs the tested MT7922 route on matching hardware; other Wi-Fi adapters need a separately configured backend. When the backend reports itself visible, your Linux computer may appear under **Other Devices** in the iPhone's **Share → AirDrop** picker. Received files go to `~/Downloads` by default. You do **not** need to install an iPhone app. Turn the switch off after use.
-
-### MT7922 / CachyOS: built-in radio route
-
-MediaTek MT7922 adapters (`14c3:0616`, `mt7921e`) can use the experimental [airdrop-mt7921](https://github.com/jedbillyb/airdrop-mt7921) P2P-GO backend. Mochi selects it when the local daemon is installed. This route also needs a running systemd user manager (`systemd-run --user`) to keep the receiver independent of the Mochi window. Mochi requires an existing **5 GHz** Wi-Fi association and requests shared P2P-GO mode; it does not deliberately switch networks. The backend may temporarily stop Avahi/mDNS while active. Upstream reports that this mode adds latency and can still stall the MT7922 driver, so **it cannot guarantee uninterrupted Wi-Fi**. Avoid using it for critical network activity.
-
-On a detected MT7922 (`14c3:0616`, `mt7921e`), `./mochi-full-setup.sh` and updates through `./update-mochi.sh` install the pinned [airdrop-mt7921](https://github.com/jedbillyb/airdrop-mt7921) and [OWL](https://github.com/jedbillyb/owl) revisions with Mochi's tested patches, a checksum-verified hostapd 2.11 build with the [P2P-GO patch](https://github.com/jedbillyb/mt7921-dual-channel), and root-owned helpers. The upstream installer adds narrowly scoped passwordless-sudo rules after validating them with `visudo`; you may be prompted for your administrator password on a fresh machine. Only root-owned binaries outside the writable source checkouts enter these rules. Installation never starts the radio, refuses to modify an active receiver, and creates a **shared-mode** config instead of upstream's Wi-Fi-disconnecting exclusive default. `--no-airdrop` skips radio provisioning. Review the upstream [P2P-GO instructions](https://github.com/jedbillyb/airdrop-mt7921/blob/main/daemon/README.md) before enabling this experimental feature.
-
-Setup also applies the Wi-Fi coexistence update. This keeps the managed Wi-Fi station awake while AirDrop shares the radio and restores its previous power-saving setting when AirDrop stops. The connection stays on its existing network; power use may increase while AirDrop is active. An unrecognized backend checkout is preserved for manual review rather than overwritten.
-
-MT7922 setup explicitly installs BlueZ, NetworkManager, Python D-Bus/GObject,
-GTK chooser bindings and the required build libraries. Mochi bundles its own
-multi-file chooser; this route does not require an Omdrop checkout. The setup
-does not unblock Bluetooth, replace an active network manager, or enable the
-radio for you: BlueZ must be running, Bluetooth enabled and Wi-Fi managed by
-NetworkManager before using AirDrop. Unsupported adapters remain opt-in/manual.
-
-The backend lives under `~/.local/share/mochi/airdrop-mt7921`. To send **to** Mochi, set the iPhone to **Everyone for 10 Minutes** and **open** its Share → AirDrop sheet; the AirDrop switch only confirms that the Linux radio is running, not that the iPhone has discovered it. To send **from** Mochi, keep the iPhone unlocked and in receiving mode, **close** its share sheet, click **Find iPhone**, and select the named phone before choosing files. On MT7922, Mochi briefly sends a Bluetooth wake advertisement before scanning AWDL. This requires the backend's `tools/blewake-dbus.py`, BlueZ, and Python D-Bus bindings. Mochi passes the selected device's unique service ID to the sender; it will not silently choose the first nearby device. Discovery may take about 30 seconds and needs a fresh scan before sending.
-
-On the MT7922 route, an incoming transfer opens a full-island **Accept / Decline** prompt showing the sender and item. Mochi accepts only an explicit click; if the app is unavailable or nobody answers within 15 seconds, the backend declines. After acceptance, the compact island shows a transfer ring for as long as the upload is running; it shows a check only for a fully extracted file and an exclamation mark for an incomplete one. The receiver runs as a separate systemd user service, so closing or restarting the Mochi UI does not stop an opted-in radio session; use **Turn off** to stop it. Logout still ends the user service. Open **Settings → AirDrop (Linux)** to set the advertised device name and an existing, user-owned absolute folder for received files. Leave the folder field empty for `~/Downloads`. Turn AirDrop off and on to apply changes. The optional Omdrop/USB route uses its own receiver and consent flow; the custom name and folder controls currently apply only to MT7922.
-
-The compact ring uses **measured upload bytes** against the sender's declared size and is capped at 99% until extraction is verified. A byte count alone never means success: compressed iOS dvzip payloads and the declared decoded archive size can differ. Uploads are staged privately; only complete user files are published into the selected save folder. If a transfer is truncated, complete members may be recovered, but the transfer still reports failure and remaining work data stays in private recovery storage. The timeout measures five minutes of inactivity, not total transfer duration. The shared MT7922 radio link can still stall; start with a small file before relying on larger transfers.
-
-For storage paths, safe recovery of older `.dvzip` / `.partial` artifacts, verification commands, and maintainer notes, see the [Linux AirDrop guide](windows/airdrop/README.md).
+Mochi’s **AirDrop** switch can use the built-in MT7922 receiver in guarded shared mode. Set it up with `./mochi-full-setup.sh --legacy-airdrop`. On 5 GHz, Mochi automatically picks an available AirDrop channel (36, 44, or 149) without changing your Wi-Fi channel. The switch is unavailable on 2.4 GHz. Mochi stops AirDrop if the association changes, the driver reports beacon loss, or the Wi-Fi gateway stops answering. [MT7922 receiver and file recovery](windows/airdrop/README.md).
 
 ### Other Linux Wi-Fi adapters (Omdrop)
 
-To send files **from Mochi to an iPhone**, set AirDrop on the phone to **Everyone for 10 Minutes**, keep it unlocked, and **close its Share → AirDrop sheet** (that sheet puts the phone in sending mode). Click **Find iPhone** in Mochi, then **Send** beside the right phone. Omdrop opens the desktop's multi-file chooser. The recipient accepts the transfer on the phone. Mochi reports completion only after Omdrop exits successfully. Do not send to an unnamed device unless you recognize it.
-
-This is optional software requiring administrator privileges and supported Wi‑Fi hardware; Mochi deliberately does not install or run its radio helper as root. On Arch/CachyOS, install the backend from the [omdrop-owl AUR package](https://aur.archlinux.org/packages/omdrop-owl) after reviewing it, and install Omdrop's receiver dependency:
+On Arch/CachyOS, review and install the [omdrop-owl AUR package](https://aur.archlinux.org/packages/omdrop-owl) (which pulls in Owly) and set up Omdrop:
 
 ```bash
-yay -S omdrop-owl                  # or build/review its AUR package with makepkg
-sudo pacman -S --needed python-libarchive-c keyutils python-gobject  # chooser uses PyGObject + desktop portal
+yay -S omdrop-owl
+sudo pacman -S --needed python-libarchive-c keyutils python-gobject
 mkdir -p "$HOME/.local/share/mochi"
 git clone https://github.com/netmojo-systems/omdrop-plugin.git "$HOME/.local/share/mochi/omdrop-plugin"
-"$HOME/.local/share/mochi/omdrop-plugin/bin/omdrop" setup  # user-level receiver/service and identity
-~/.local/bin/omdrop doctor         # check missing packages, backend or firewall
-~/.local/bin/omdrop name Mochi     # optional: name shown in the iPhone picker
-```
-
-On other distributions follow [omdrop-owl's package instructions](https://github.com/t4t5/omdrop-owl#install) and [Omdrop's non-Omarchy CLI instructions](https://github.com/netmojo-systems/omdrop-plugin#on-other-linux-systems). If UFW is active, follow Omdrop's `omdrop firewall install` instructions to allow its receiver only on `awdl0` (TCP 8771). Omdrop's *Everyone* mode accepts files from nearby senders; turn the switch off when done or configure [Contacts Only](https://github.com/netmojo-systems/omdrop-plugin#contacts-only) if desired.
-
-For hardware other than the MT7922 route above, [omdrop-owl's supported-adapter table](https://github.com/t4t5/omdrop-owl#supported-hardware) applies. A separate supported USB adapter, for example the tested MT7612U, keeps the internal card free for networking. Point Omdrop at the USB adapter's interface (`iw dev` lists it):
-
-```bash
-sudo mkdir -p /etc/omdrop
-printf '%s\n' USB_INTERFACE_NAME | sudo tee /etc/omdrop/infra-iface
+"$HOME/.local/share/mochi/omdrop-plugin/bin/omdrop" setup
+owly doctor
 ~/.local/bin/omdrop doctor
 ```
 
-The USB card's *exclusive* mode takes **that USB card** out of normal networking; it should not take the internal Wi-Fi offline. Mochi refuses to start Omdrop on its selected adapter if that adapter is connected to Wi-Fi, even if the driver advertises shared mode. Check the backend's card-specific notes and test it with a nearby iPhone before relying on it. The switch shows Omdrop's actual receiver/radio status and a setup or error message if it cannot make the computer visible. Neither a green switch nor unit tests replace a real transfer test: the development machine's bidirectional photo tests used MT7922, not this separate Omdrop/USB route.
+On other distributions see the [Owly install instructions](https://github.com/t4t5/owly#install) and [Omdrop’s non-Omarchy instructions](https://github.com/netmojo-systems/omdrop-plugin#on-other-linux-systems).
 
-The MT7922 route above is still not a no-disconnection guarantee: upstream reports that a sustained active AWDL session can stall the driver and require recovery. [AirScreen](https://www.airscreen.app/) is an AirPlay/Cast receiver, not an AirDrop file receiver; it does not make Linux appear in the iPhone AirDrop picker.
+On Intel, `owly doctor` identifies your card’s mode. The AX211 with PCI ID `8086:51f0` supports concurrent mode with the laptop connected on either band. Most other supported Intel cards use exclusive mode, which Mochi permits only on an unassociated radio. For those systems, use Ethernet or a separate compatible AirDrop adapter while your main Wi-Fi remains on 2.4 GHz or 5 GHz. Set `station` in `/etc/owly/radio.toml` to the intended interface, then verify it with `owly doctor`. [Owly’s hardware matrix](https://github.com/t4t5/owly#supported-hardware).
 
-The device list is passive by default. On MT7922, **Find iPhone** starts continuous discovery and a Bluetooth wake advertisement, with results appearing as devices resolve. Found phones remain listed for **three minutes** after their last successful response, with **recently seen** marking cached entries. Background discovery adds new devices and refreshes existing ones; cached selections still require a fresh exact-device check before sending. Browsing pauses during an upload and resumes afterward within the original ten-minute search session. **Stop finding**, Turn off, pausing, or app exit stops that search. The panel folds when you stop hovering without cancelling search or sending; outgoing transfers use the same compact strip as receiving. Outgoing phase/counter reporting distinguishes waiting for phone acceptance from byte progress and receiver confirmation; it does not promise a higher radio throughput. Omdrop retains one-shot discovery. Shared-radio mode remains experimental and may not establish a usable channel on every run.
-
-The third-party receiver and sender keep local runtime logs that may include device names and filenames. Review them before sharing diagnostics. Mochi does not add a cloud relay to this optional path.
+To send to your iPhone, enable **Everyone for 10 Minutes**, keep it unlocked, and close its Share → AirDrop sheet. In Mochi, turn on AirDrop, select **Find iPhone**, and choose the named recipient before selecting your files. To receive from the iPhone, use its **Share → AirDrop** sheet with the Mochi receiver on. Omdrop handles incoming consent and visibility. Its Everyone mode can accept files from nearby senders, so configure Contacts Only in Omdrop if needed. An active firewall must allow TCP 8771 on `awdl0` for receiving.
 
 ## Media and troubleshooting
 

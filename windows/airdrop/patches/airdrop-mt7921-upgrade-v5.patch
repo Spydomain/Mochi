@@ -1,0 +1,58 @@
+diff --git a/daemon/airdropd b/daemon/airdropd
+index 22d7289..58f3b90 100755
+--- a/daemon/airdropd
++++ b/daemon/airdropd
+@@ -108,6 +108,9 @@ MIN_RSSI="${AIRDROP_MIN_RSSI:--70}"
+ # yet proven for a real file transfer or for ACKs on the resulting vif - so
+ # this defaults OFF. Set AIRDROP_DUALCHAN=1 to try it.
+ DUALCHAN="${AIRDROP_DUALCHAN:-0}"
++# Mochi can share channel 6 directly with the managed station. A GO adds
++# another channel context on this chipset and must stay off on 2.4 GHz.
++SHARED_CH6="${AIRDROP_SHARED_CH6:-0}"
+ # GO channel POLICY, fixed for the life of the daemon. "auto" = whatever
+ # go_target() decides at each bring-up: the station's channel when that is one
+ # we can build on, else the peer's, else ch149 for any other 5GHz station;
+@@ -767,6 +770,11 @@ stack_up() {
+        [ -n "$(ip -o link show dev mon1 up 2>/dev/null)" ]; then
+       BUILT_ACKVIF=mon1
+     fi
++    if [ "$SHARED_CH6" = 1 ] && { [ "$chan" != 6 ] || [ "$BUILT_ACKVIF" != mon1 ]; }; then
++      log "shared channel 6 requires an active ACK monitor on the station channel"
++      set_state error "AirDrop could not start an active monitor on channel 6"
++      return 2
++    fi
+     owlargs=(owl-start "${chan:-36}" "$BUILT_ACKVIF" "$owlstrategy")
+     log "stack up on ch ${chan:-?}"
+   fi
+@@ -894,8 +902,10 @@ wait_for_5ghz() {
+ # says how long until the next attempt. Backoff caps at a minute: past that
+ # the cost of retrying is nil and the value of noticing quickly is not.
+ stack_up_retry() {
+-  local delay=5 tries=0 wait_s
++  local delay=5 tries=0 wait_s failure
+   until stack_up "$@"; do
++    failure=$?
++    [ "$failure" != 2 ] || return 2
+     tries=$((tries + 1))
+     # An unreadable station is a second or two of roam, not a fault, so it gets
+     # a short FIXED wait and does not touch the escalating backoff. Feeding it
+@@ -1060,7 +1070,7 @@ serve_forever() {
+   set_state waking "switch"
+ 
+   avahi_stop
+-  stack_up_retry
++  stack_up_retry || return 1
+ 
+   mkdir -p "$RECV_DIR"
+ 
+@@ -1157,7 +1167,9 @@ serve_forever() {
+         # the Wi-Fi outranks keeping AirDrop up, so the GO goes down now and
+         # argues later. No retry - a bring-up would only refuse on the same
+         # rule - just a wait for the station to come back to 5GHz.
+-        if [ -n "$sta_now" ] && [ "$sta_now" -le 14 ]; then
++        if [ -n "$sta_now" ] && [ "$sta_now" -le 14 ] &&
++           { [ "$DUALCHAN" = 1 ] || [ "$SHARED_CH6" != 1 ] ||
++             [ "$BUILT_CHAN" != 6 ] || [ "$sta_now" != 6 ]; }; then
+           log "STATION ON 2.4GHz ch$sta_now - tearing the GO down to protect the association"
+           sudo -n "$HELPER" owl-stop >/dev/null 2>&1
+           sudo -n "$HELPER" go-down >/dev/null 2>&1

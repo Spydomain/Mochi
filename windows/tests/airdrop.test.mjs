@@ -95,6 +95,45 @@ test("AirDrop status polling redraws only when status changes", async () => {
   }
 });
 
+test("an unsupported Wi-Fi band explains why AirDrop is off and re-enables Turn on after switching bands", async () => {
+  reset();
+  const original = internals.invoke;
+  const idle = { ...State.airdropStatus };
+  const message = "AirDrop not available on 2.4 GHz Wi‑Fi";
+  let status = { ...idle, startBlocked: true, message };
+  const toggles = [];
+  internals.invoke = async (cmd, args) => {
+    if (cmd === "airdrop_status") return status;
+    if (cmd === "airdrop_set") {
+      toggles.push(args.enabled);
+      return { ...idle, receiving: args.enabled, visible: args.enabled };
+    }
+  };
+  try {
+    const view = buildAirDropView();
+    const power = view.el.querySelector(".airdrop-view-power");
+    State.airdropError = "An earlier AirDrop error";
+    await refreshAirDrop();
+    view.sync();
+    assert.ok(view.el.textContent.includes(message));
+    assert.doesNotMatch(view.el.textContent, /earlier AirDrop error/);
+    assert.equal(power.textContent, "Turn on");
+    assert.equal(power.disabled, true);
+    await toggleAirDrop();
+    assert.deepEqual(toggles, []);
+
+    status = { ...idle, startBlocked: false };
+    await refreshAirDrop();
+    view.sync();
+    assert.ok(!view.el.textContent.includes(message));
+    assert.equal(power.disabled, false);
+    await toggleAirDrop();
+    view.sync();
+    assert.deepEqual(toggles, [true]);
+    assert.equal(power.textContent, "Turn off");
+  } finally { internals.invoke = original; }
+});
+
 test("sending and receiving share one detailed progress bar, with receive bytes and speed", () => {
   reset();
   const view = buildAirDropTransferProgress();
@@ -225,7 +264,7 @@ test("AirDrop reports its radio starting immediately", () => {
   State.airdropPending = true;
   const view = buildAirDropView(() => {}, () => {});
   view.sync();
-  assert.match(view.el.textContent, /Starting AirDrop radio/);
+  assert.match(view.el.textContent, /AirDrop is turning on/);
   assert.match(view.el.querySelector(".airdrop-view-power").textContent, /Turning on/);
 });
 
@@ -251,7 +290,7 @@ test("AirDrop compact ring uses measured upload bytes, never fabricated progress
   const ring = indicator.el.querySelector(".airdrop-ring");
   assert.equal(glyph.find("svg").length, 1);
   assert.ok(ring);
-  assert.deepEqual(islandSize("compact", "overview"), { w: 288, h: 32 });
+  assert.deepEqual(islandSize("compact", "overview"), { w: 240, h: 32 });
 
   indicator.sync("compact", null);
   assert.equal(indicator.el.style.display, "none", "an idle radio is not a transfer");

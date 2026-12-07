@@ -214,7 +214,7 @@ export async function toggleAirDrop() {
   const enabled = !State.airdropStatus?.receiving;
   // Off cancels native work; starting a second workflow still waits for it.
   if (State.airdropPending || (enabled && (State.airdropScanning || State.airdropSending))) return;
-  if (enabled && State.airdropStatus?.installed === false) return;
+  if (enabled && (State.airdropStatus?.installed === false || State.airdropStatus?.startBlocked)) return;
   toggleGeneration++;
   discoveryGeneration++;
   State.airdropDiscovering = false;
@@ -349,7 +349,9 @@ export function buildAirDropView(openSettings: () => void, back: () => void, res
   const power = h("button", { class: "airdrop-view-power", onclick: () => void toggleAirDrop() });
   const scan = h("button", { onclick: () => void toggleAirDropDiscovery() }, "Find iPhone");
   const settings = h("button", { onclick: openSettings }, "Save folder & name ↗");
-  const setup = h("button", { onclick: () => void Bridge.openUrl(statusSetupUrl()) }, "Radio setup ↗");
+  const setup = h("button", {
+    onclick: () => void Bridge.openUrl("https://github.com/Spydomain/Mochi#other-linux-wi-fi-adapters-omdrop"),
+  }, "Radio setup ↗");
   const done = h("button", { class: "airdrop-view-done", type: "button", onclick: returnToOverview }, t("Done"));
   let hovering = false;
   let nativeInside: boolean | null = null;
@@ -410,11 +412,6 @@ export function buildAirDropView(openSettings: () => void, back: () => void, res
     if (State.view === "airdrop") back();
   }
 
-  function statusSetupUrl() {
-    return State.airdropStatus?.message?.includes("MT7922")
-      ? "https://github.com/jedbillyb/airdrop-mt7921#install"
-      : "https://github.com/t4t5/omdrop-owl#install";
-  }
   return { el, pointerInside(inside: boolean) {
     nativeInside = inside;
     setHover(inside);
@@ -427,10 +424,11 @@ export function buildAirDropView(openSettings: () => void, back: () => void, res
     }
     const status = State.airdropStatus;
     const on = !!status?.receiving;
+    const startBlocked = !on && status?.startBlocked === true;
     const starting = State.airdropPending && !on;
     power.textContent = State.airdropPending ? on ? "Turning off…" : "Turning on…" : on ? "Turn off" : "Turn on";
     scan.textContent = State.airdropDiscovering ? "Stop finding" : State.airdropScanning ? "Scanning…" : "Find iPhone";
-    power.disabled = State.airdropPending || (!on && (State.airdropScanning || State.airdropSending));
+    power.disabled = State.airdropPending || startBlocked || (!on && (State.airdropScanning || State.airdropSending));
     done.disabled = false;
     scan.disabled = State.airdropPending || !status?.visible || State.airdropScanning || State.airdropSending;
     scan.style.display = on ? "" : "none";
@@ -438,14 +436,14 @@ export function buildAirDropView(openSettings: () => void, back: () => void, res
     // this optional fourth control out of that case keeps the compact card to a
     // single action row.
     setup.style.display = status?.installed === false ? "" : "none";
-    info.classList.toggle("failed", !!(State.airdropError || State.airdropReceiveError));
-    info.textContent = State.airdropError || State.airdropReceiveError || State.airdropReceiveDetail?.message || (State.airdropOutbound ? outboundLabel() : "") || State.airdropNotice || (State.airdropDiscovering
+    info.classList.toggle("failed", !startBlocked && !!(State.airdropError || State.airdropReceiveError));
+    info.textContent = startBlocked ? status.message : State.airdropError || State.airdropReceiveError || State.airdropReceiveDetail?.message || (State.airdropOutbound ? outboundLabel() : "") || State.airdropNotice || (State.airdropDiscovering
       ? State.airdropPeers.some(peer => peer.connection)
         ? "Nearby AirDrop service detected · checking its connection. Send unlocks when its name is verified."
         : "Finding nearby devices · keep the iPhone unlocked in Everyone mode."
       : State.airdropScanning
       ? "Keep the iPhone unlocked, Everyone for 10 Minutes enabled, and its Share sheet closed."
-      : starting ? "Starting AirDrop radio…" : status?.message) || (on
+      : starting ? "AirDrop is turning on…" : status?.message) || (on
       ? `${status?.name || State.airdropActiveName ? `Receiving as ${status?.name || State.airdropActiveName}` : "Receiver running"} · ready for an iPhone`
       : "Off · turn on to receive from an iPhone");
     destination.textContent = on
