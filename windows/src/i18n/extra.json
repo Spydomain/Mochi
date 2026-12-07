@@ -518,28 +518,6 @@
    "ru": "Скопировано",
    "id": "Disalin"
   },
-  "Copied — paste it anywhere.": {
-   "zh-Hans": "已复制 — 可以粘贴到任何地方。",
-   "hi": "कॉपी हो गया — कहीं भी पेस्ट करें।",
-   "es": "Copiada — pégala donde quieras.",
-   "ar": "تم النسخ — الصقها في أي مكان.",
-   "fr": "Copiée — colle-la où tu veux.",
-   "bn": "কপি হয়েছে — যেকোনো জায়গায় পেস্ট করুন।",
-   "pt-BR": "Copiada — cole onde quiser.",
-   "ru": "Скопировано — вставьте куда угодно.",
-   "id": "Disalin — tempel di mana saja."
-  },
-  "Copying images isn't available here — use Save image.": {
-   "zh-Hans": "此处无法复制图片 — 请使用“保存图片”。",
-   "hi": "यहाँ छवियाँ कॉपी नहीं हो सकतीं — “छवि सहेजें” का उपयोग करें।",
-   "es": "Aquí no se pueden copiar imágenes — usa Guardar imagen.",
-   "ar": "نسخ الصور غير متاح هنا — استخدم «حفظ الصورة».",
-   "fr": "Copier des images n'est pas possible ici — utilise Enregistrer l'image.",
-   "bn": "এখানে ছবি কপি করা যায় না — “ছবি সংরক্ষণ করুন” ব্যবহার করুন।",
-   "pt-BR": "Não é possível copiar imagens aqui — use Salvar imagem.",
-   "ru": "Копировать изображения здесь нельзя — используйте «Сохранить изображение».",
-   "id": "Menyalin gambar tidak tersedia di sini — gunakan Simpan gambar."
-  },
   "Mochi could not list the agents.": {
    "zh-Hans": "Mochi 无法列出代理。",
    "hi": "Mochi एजेंटों की सूची नहीं बना सका।",
@@ -594,17 +572,6 @@
    "pt-BR": "Não foi possível remover: {error}",
    "ru": "Не удалось удалить: {error}",
    "id": "Tidak dapat menghapus: {error}"
-  },
-  "Could not save the image: {error}": {
-   "zh-Hans": "无法保存图片：{error}",
-   "hi": "छवि सहेजी नहीं जा सकी: {error}",
-   "es": "No se pudo guardar la imagen: {error}",
-   "ar": "تعذّر حفظ الصورة: {error}",
-   "fr": "Impossible d'enregistrer l'image : {error}",
-   "bn": "ছবিটি সংরক্ষণ করা যায়নি: {error}",
-   "pt-BR": "Não foi possível salvar a imagem: {error}",
-   "ru": "Не удалось сохранить изображение: {error}",
-   "id": "Tidak dapat menyimpan gambar: {error}"
   },
   "Could not save your current status line next to the relay; nothing was changed.": {
    "zh-Hans": "无法将你当前的状态栏保存到中继旁边；未做任何更改。",
@@ -902,17 +869,6 @@
    "pt-BR": "Ir para a permissão ou pergunta pendente",
    "ru": "Перейти к ожидающему разрешению или вопросу",
    "id": "Buka izin atau pertanyaan yang menunggu"
-  },
-  "Hide project names": {
-   "zh-Hans": "隐藏项目名称",
-   "hi": "प्रोजेक्ट के नाम छिपाएँ",
-   "es": "Ocultar nombres de proyecto",
-   "ar": "إخفاء أسماء المشاريع",
-   "fr": "Masquer les noms de projet",
-   "bn": "প্রজেক্টের নাম লুকান",
-   "pt-BR": "Ocultar nomes de projeto",
-   "ru": "Скрыть названия проектов",
-   "id": "Sembunyikan nama proyek"
   },
   "History cleared.": {
    "zh-Hans": "历史记录已清除。",
@@ -1298,17 +1254,6 @@
    "pt-BR": "Sem chave de API — adicione nas Configurações.",
    "ru": "Нет API-ключа — добавьте его в настройках.",
    "id": "Tidak ada kunci API — tambahkan di Pengaturan."
-  },
-  "No Pictures or Downloads folder to save into.": {
-   "zh-Hans": "没有可保存的“图片”或“下载”文件夹。",
-   "hi": "सहेजने के लिए कोई Pictures या Downloads फ़ोल्डर नहीं है।",
-   "es": "No hay una carpeta Imágenes o Descargas donde guardar.",
-   "ar": "لا يوجد مجلد «الصور» أو «التنزيلات» للحفظ فيه.",
-   "fr": "Aucun dossier Images ou Téléchargements où enregistrer.",
-   "bn": "সংরক্ষণের জন্য কোনো Pictures বা Downloads ফোল্ডার নেই।",
-   "pt-BR": "Não há uma pasta Imagens ou Downloads para salvar.",
-   "ru": "Нет папки «Изображения» или «Загрузки» для сохранения.",
-   "id": "Tidak ada folder Gambar atau Unduhan untuk menyimpan."
   },
   "No change.": {
    "zh-Hans": "没有改动。",
@@ -1893,17 +1838,6 @@
    "ru": "Суббота",
    "id": "Sabtu"
   },
-  "Save image": {
-   "zh-Hans": "保存图片",
-   "hi": "छवि सहेजें",
-   "es": "Guardar imagen",
-   "ar": "حفظ الصورة",
-   "fr": "Enregistrer l'image",
-   "bn": "ছবি সংরক্ষণ করুন",
-   "pt-BR": "Salvar imagem",
-   "ru": "Сохранить изображение",
-   "id": "Simpan gambar"
-  },
   "Save key": {
    "zh-Hans": "保存密钥",
    "hi": "कुंजी सहेजें",
@@ -1915,17 +1849,6 @@
    "ru": "Сохранить ключ",
    "id": "Simpan kunci"
   },
-  "Saved as {name}": {
-   "zh-Hans": "已保存为 {name}",
-   "hi": "{name} के रूप में सहेजा गया",
-   "es": "Guardada como {name}",
-   "ar": "حُفظت باسم {name}",
-   "fr": "Enregistrée sous {name}",
-   "bn": "{name} নামে সংরক্ষিত",
-   "pt-BR": "Salva como {name}",
-   "ru": "Сохранено как {name}",
-   "id": "Disimpan sebagai {name}"
-  },
   "Saved. It never touches disk.": {
    "zh-Hans": "已保存。它从不写入磁盘。",
    "hi": "सहेजी गई। यह कभी डिस्क पर नहीं जाती।",
@@ -1936,17 +1859,6 @@
    "pt-BR": "Salva. Ela nunca vai para o disco.",
    "ru": "Сохранено. Ключ никогда не попадает на диск.",
    "id": "Tersimpan. Kunci tidak pernah ditulis ke disk."
-  },
-  "Saving…": {
-   "zh-Hans": "正在保存…",
-   "hi": "सहेजा जा रहा है…",
-   "es": "Guardando…",
-   "ar": "جارٍ الحفظ…",
-   "fr": "Enregistrement…",
-   "bn": "সংরক্ষণ হচ্ছে…",
-   "pt-BR": "Salvando…",
-   "ru": "Сохранение…",
-   "id": "Menyimpan…"
   },
   "Scarf": {
    "zh-Hans": "围巾",
@@ -2057,28 +1969,6 @@
    "pt-BR": "Configurações",
    "ru": "Настройки",
    "id": "Pengaturan"
-  },
-  "Share your week": {
-   "zh-Hans": "分享你的一周",
-   "hi": "अपना हफ़्ता शेयर करें",
-   "es": "Comparte tu semana",
-   "ar": "شارك أسبوعك",
-   "fr": "Partage ta semaine",
-   "bn": "আপনার সপ্তাহ শেয়ার করুন",
-   "pt-BR": "Compartilhe sua semana",
-   "ru": "Поделитесь своей неделей",
-   "id": "Bagikan minggu Anda"
-  },
-  "Show in folder": {
-   "zh-Hans": "在文件夹中显示",
-   "hi": "फ़ोल्डर में दिखाएँ",
-   "es": "Mostrar en la carpeta",
-   "ar": "إظهار في المجلد",
-   "fr": "Afficher dans le dossier",
-   "bn": "ফোল্ডারে দেখান",
-   "pt-BR": "Mostrar na pasta",
-   "ru": "Показать в папке",
-   "id": "Tampilkan di folder"
   },
   "Show other coding agents in the island. Mochi adds its entries to each agent's own config: you see the exact change and where the backup goes before anything is written, and uninstalling removes only what Mochi added.": {
    "zh-Hans": "在岛中显示其他编程代理。Mochi 会把自己的条目添加到各代理的配置中：写入之前，你会看到确切的改动和备份位置；卸载只会移除 Mochi 添加的内容。",
@@ -2222,28 +2112,6 @@
    "pt-BR": "O arquivo é removido.",
    "ru": "Файл удаляется.",
    "id": "File dihapus."
-  },
-  "The image could not be read.": {
-   "zh-Hans": "无法读取图片。",
-   "hi": "छवि पढ़ी नहीं जा सकी।",
-   "es": "No se pudo leer la imagen.",
-   "ar": "تعذّرت قراءة الصورة.",
-   "fr": "L'image n'a pas pu être lue.",
-   "bn": "ছবিটি পড়া যায়নি।",
-   "pt-BR": "Não foi possível ler a imagem.",
-   "ru": "Не удалось прочитать изображение.",
-   "id": "Gambar tidak dapat dibaca."
-  },
-  "The image is too large.": {
-   "zh-Hans": "图片过大。",
-   "hi": "छवि बहुत बड़ी है।",
-   "es": "La imagen es demasiado grande.",
-   "ar": "الصورة كبيرة جدًا.",
-   "fr": "L'image est trop volumineuse.",
-   "bn": "ছবিটি অনেক বড়।",
-   "pt-BR": "A imagem é grande demais.",
-   "ru": "Изображение слишком большое.",
-   "id": "Gambar terlalu besar."
   },
   "The preview is out of date. Nothing was written — review the new diff.": {
    "zh-Hans": "预览已过期。未写入任何内容 — 请查看新的差异。",
