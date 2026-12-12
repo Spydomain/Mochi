@@ -12,6 +12,7 @@ owl="$data/owl"
 hostapd="$data/build/mochi-hostapd-2.11"
 backend_url=https://github.com/jedbillyb/airdrop-mt7921.git
 backend_sha=27edf28900d6b9a948816ee5e864afe1ce245056
+backend_v5_delta_sha=b4db798f5977021fb07de47a259316769610d45880ba9ebc3fbe2e522196c74d
 owl_url=https://github.com/jedbillyb/owl.git
 owl_sha=832d70f815c3d4a06a02117bf0fc5e868daa1ff0
 hostapd_url=https://w1.fi/releases/hostapd-2.11.tar.gz
@@ -103,6 +104,8 @@ prepare_repo() {
     die "Unknown or modified source checkout: $path"
   [[ "$(git -C "$path" rev-parse HEAD)" == "$sha" ]] ||
     die "Source revision changed in $path; review before updating it."
+  git -C "$path" diff --cached --quiet ||
+    die "Staged changes in $path; preserved."
   if git -C "$path" apply --reverse --check "$delta" 2>/dev/null; then
     log "Tested patch already applied to $path"
   elif [[ "$path" == "$owl" &&
@@ -112,6 +115,9 @@ prepare_repo() {
   elif [[ "$path" == "$backend" &&
           "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == 31ba47184cd76505cd2bd2853cbc22ff4493cd0d32d423cbb260ee63e8cb1665 ]]; then
     git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v5.patch"
+  elif [[ "$path" == "$backend" &&
+          "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == "$backend_v5_delta_sha" ]]; then
+    : # This is exactly v5; apply the native wake handoff below.
   elif [[ "$path" == "$backend" &&
           "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == 06d9fab8f3626923164030a6f011e3c939432241921ff9cf8f4818463354782d ]]; then
     git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v4-local.patch"
@@ -147,6 +153,10 @@ prepare_repo() {
     git -C "$path" apply "$delta"
   else
     die "Unknown edits or incompatible source at $path; preserved."
+  fi
+  if [[ "$path" == "$backend" &&
+        "$(git -C "$path" diff --binary | sha256sum | cut -d' ' -f1)" == "$backend_v5_delta_sha" ]]; then
+    git -C "$path" apply "$patches/airdrop-mt7921-upgrade-v6.patch"
   fi
   git -C "$path" diff --binary | cmp -s - "$delta" ||
     die "Unexpected source changes in $path; preserved."

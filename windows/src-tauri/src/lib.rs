@@ -12,7 +12,7 @@ mod desktop;
 mod files;
 mod github;
 mod hooks;
-mod i18n;
+use mochi_i18n as i18n;
 mod identity;
 mod integrations;
 mod island;
@@ -518,7 +518,7 @@ async fn airdrop_peers(named: bool) -> Result<Vec<airdrop::Peer>, String> {
 
 #[tauri::command]
 async fn airdrop_send(mac: String) -> Result<String, String> {
-    airdrop::send(mac).await
+    airdrop::send(mac, &settings::load().airdrop_name).await
 }
 
 #[tauri::command]
@@ -536,6 +536,7 @@ fn airdrop_outbound() -> Option<airdrop::Outbound> { airdrop::outbound() }
 /// not just the island stopping showing things.
 #[tauri::command]
 fn set_paused(paused: bool) {
+    airdrop::set_paused(paused);
     if paused { tauri::async_runtime::spawn(async { let _ = airdrop::discovery_set(false).await; }); }
     integrations::set_paused(paused);
 }
@@ -1094,7 +1095,8 @@ pub fn run() {
             log::line(format!("--- Mochi {} started ---", env!("CARGO_PKG_VERSION")));
             hooks::ensure_hook_exe(&handle);
             pipe::start(handle.clone());
-            airdrop::watch_incoming(handle.clone());
+            airdrop::set_logger(|message| log::line(message));
+            airdrop::watch_app_incoming(handle.clone());
             integrations::start(handle.clone());
             spotify::sync(&handle, &loaded.active_integrations);
             shortcuts::apply(&handle, &loaded.shortcuts);

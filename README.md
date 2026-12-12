@@ -203,6 +203,7 @@ playerctl metadata
 | Media controls do nothing | Start eligible media and confirm the browser or app appears in `playerctl -l`. |
 | Locate me names no new city | Check desktop location permission and GeoClue accuracy; use Find city if the only fix is coarse. |
 | Chat reports a local connection error | Check `opencode service status`, then try `opencode service start`. |
+| Codex activity or approval cards are missing | In Mochi, open **Settings → Agents** and install the Codex hooks. In Codex CLI, use `/hooks` to review and trust Mochi’s entries. If you migrated from Coucou, check that the command is `mochi-hook`, not `coucou-hook`. |
 | OpenCode still appears busy after stopping | The managed V2 plugin handles execution completion/interruption and reconciles missed stop events against OpenCode's activity API. Reinstall the managed plugin from Mochi settings/setup if an old copy is loaded; do not restart active sessions just to clear a card. A different running OpenCode session can legitimately keep the shared pill active. |
 | An AirDrop request is declined automatically | Answer the island's consent prompt within 15 seconds. If no prompt appears, check the app and receiver logs; never enable blanket acceptance as a workaround. |
 | An AirDrop upload is incomplete | Leave the originals on the iPhone, retry a small file, and inspect the [recovery and diagnostics guide](windows/airdrop/README.md#storage-and-recovery). |

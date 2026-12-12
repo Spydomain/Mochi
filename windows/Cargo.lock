@@ -2266,6 +2266,9 @@ dependencies = [
  "gtk",
  "keyring",
  "libc",
+ "mochi-airdrop",
+ "mochi-i18n",
+ "mochi-recap",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -2283,12 +2286,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "mochi-airdrop"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "mochi-hook"
 version = "0.3.0"
 dependencies = [
  "libc",
  "serde_json",
  "windows 0.61.3",
+]
+
+[[package]]
+name = "mochi-i18n"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "mochi-recap"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

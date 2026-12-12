@@ -1,0 +1,15 @@
+diff --git a/daemon/airdropd b/daemon/airdropd
+--- a/daemon/airdropd
++++ b/daemon/airdropd
+@@ -1046,6 +1046,11 @@
+ start_receiver_wake() {
++  # Mochi wake ABI v1: the native receiver owns its BlueZ advertisement.
++  if [ "${MOCHI_AIRDROP_MANAGED_WAKE:-0}" = 1 ] &&
++     [ "${OPENDROP##*/}" = mochi-airdrop-receiver ]; then
++    return 0
++  fi
+   # BlueZ owns the advertisement; never reset the shared Bluetooth controller.
+   # Keep it in the receiver service's cgroup so switching AirDrop off removes
+   # it even when a parent process is killed unexpectedly.
+   if [ -n "${RX_WAKE_PID:-}" ] && kill -0 "$RX_WAKE_PID" 2>/dev/null; then
+     return 0
